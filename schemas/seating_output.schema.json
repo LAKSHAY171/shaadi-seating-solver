@@ -2,15 +2,28 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://shaadi-seating-solver/schemas/seating_output.schema.json",
   "title": "ShaadiSeatingOutput",
-  "description": "Canonical output contract returned by Shaadi Seating Solver.",
+  "description": "Canonical output contract returned by Shaadi Seating Solver (MVP).",
   "type": "object",
-  "required": ["event_id", "status", "solve_time_ms", "metrics", "assignments", "conflicts"],
+  "required": [
+    "event_id",
+    "status",
+    "relaxation_applied",
+    "solve_time_ms",
+    "metrics",
+    "assignments",
+    "conflicts"
+  ],
   "additionalProperties": false,
   "properties": {
     "event_id": { "type": "string" },
     "status": {
       "type": "string",
-      "enum": ["OPTIMAL", "FEASIBLE", "INFEASIBLE", "ERROR"]
+      "description": "OPTIMAL with relaxation_applied=true means optimal for the relaxed objective only, not the original unrelaxed problem.",
+      "enum": ["OPTIMAL", "FEASIBLE", "INFEASIBLE", "UNKNOWN", "INVALID_INPUT"]
+    },
+    "relaxation_applied": {
+      "type": "boolean",
+      "description": "True only when relaxation was triggered after a strict INFEASIBLE solve."
     },
     "solve_time_ms": { "type": "number", "minimum": 0 },
     "metrics": {
@@ -20,9 +33,10 @@
         "assigned_guests",
         "tables_used",
         "hard_violations",
-        "soft_score",
+        "total_soft_penalty",
         "baseline_hard_violations",
-        "baseline_soft_score"
+        "baseline_total_soft_penalty",
+        "raw_solver_objective"
       ],
       "additionalProperties": false,
       "properties": {
@@ -30,22 +44,35 @@
         "assigned_guests": { "type": "integer", "minimum": 0 },
         "tables_used": { "type": "integer", "minimum": 0 },
         "hard_violations": { "type": "integer", "minimum": 0 },
-        "soft_score": { "type": "number" },
+        "total_soft_penalty": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sum of all soft-constraint penalties independently recomputed by the validator, excluding big-M relaxation penalties. Lower is better (0 = all measured soft preferences satisfied)."
+        },
         "baseline_hard_violations": { "type": "integer", "minimum": 0 },
-        "baseline_soft_score": { "type": "number" }
+        "baseline_total_soft_penalty": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sum of all soft-constraint penalties for the greedy baseline, independently recomputed, excluding big-M."
+        },
+        "raw_solver_objective": {
+          "type": ["integer", "null"],
+          "description": "Raw CP-SAT objective value (may include big-M relaxation penalties when relaxation_applied=true); null if no solve produced an objective."
+        }
       }
     },
     "assignments": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["table_id", "table_name", "zone", "capacity", "guest_ids"],
+        "required": ["table_id", "table_name", "zone", "capacity", "seats_used", "guest_ids"],
         "additionalProperties": false,
         "properties": {
           "table_id": { "type": "string" },
           "table_name": { "type": "string" },
           "zone": { "type": "string" },
-          "capacity": { "type": "integer" },
+          "capacity": { "type": "integer", "minimum": 1 },
+          "seats_used": { "type": "integer", "minimum": 0 },
           "guest_ids": {
             "type": "array",
             "items": { "type": "string" }
@@ -57,11 +84,22 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["conflict_id", "severity", "category", "description", "involved_guest_ids"],
+        "required": [
+          "conflict_id",
+          "constraint_ids",
+          "severity",
+          "category",
+          "description",
+          "involved_guest_ids"
+        ],
         "additionalProperties": false,
         "properties": {
           "conflict_id": { "type": "string" },
-          "severity": { "type": "string", "enum": ["hard", "soft"] },
+          "constraint_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "severity": { "type": "string", "enum": ["hard", "soft", "warning"] },
           "category": { "type": "string" },
           "description": { "type": "string" },
           "involved_guest_ids": {
