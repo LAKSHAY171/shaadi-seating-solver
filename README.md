@@ -1,6 +1,6 @@
 # Shaadi Seating Solver
 
-Intelligent wedding seating optimization platform for **400+ guests** built for **WeMakeDevs AWS Winter Hacks 2026**.
+Intelligent wedding guest seating optimisation platform for **400+ guests** built for **WeMakeDevs AWS Winter Hacks 2026**.
 
 ## Project Structure
 
