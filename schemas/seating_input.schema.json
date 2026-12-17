@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://shaadi-seating-solver/schemas/seating_input.schema.json",
+  "title": "ShaadiSeatingInput",
+  "description": "Canonical input contract for Shaadi Seating Solver.",
+  "type": "object",
+  "required": ["event", "tables", "guests", "constraints"],
+  "additionalProperties": false,
+  "properties": {
+    "event": {
+      "type": "object",
+      "required": ["event_id", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "event_id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "max_solve_seconds": { "type": "number", "minimum": 1, "maximum": 120, "default": 15 },
+        "random_seed": { "type": "integer", "default": 42 }
+      }
+    },
+    "tables": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["table_id", "name", "capacity", "zone", "wheelchair_accessible"],
+        "additionalProperties": false,
+        "properties": {
+          "table_id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "capacity": { "type": "integer", "minimum": 1, "maximum": 24 },
+          "zone": {
+            "type": "string",
+            "enum": ["stage_front", "main_hall", "exit_near", "quiet_corner"]
+          },
+          "wheelchair_accessible": { "type": "boolean" }
+        }
+      }
+    },
+    "guests": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["guest_id", "name", "family_group", "side"],
+        "additionalProperties": false,
+        "properties": {
+          "guest_id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "family_group": { "type": "string", "minLength": 1 },
+          "side": { "type": "string", "enum": ["bride", "groom", "mutual"] },
+          "age_group": { "type": "string", "enum": ["child", "adult", "elder"], "default": "adult" },
+          "vip": { "type": "boolean", "default": false },
+          "wheelchair_required": { "type": "boolean", "default": false },
+          "dietary": {
+            "type": "string",
+            "enum": ["veg", "jain", "non_veg", "vegan"],
+            "default": "veg"
+          },
+          "party_id": { "type": ["string", "null"], "default": null }
+        }
+      }
+    },
+    "constraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "must_sit_together": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "type": "string" }
+          },
+          "default": []
+        },
+        "must_separate": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "type": "string" }
+          },
+          "default": []
+        },
+        "zone_preferences": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["guest_id", "preferred_zones"],
+            "additionalProperties": false,
+            "properties": {
+              "guest_id": { "type": "string" },
+              "preferred_zones": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "enum": ["stage_front", "main_hall", "exit_near", "quiet_corner"] }
+              },
+              "hard": { "type": "boolean", "default": false }
+            }
+          },
+          "default": []
+        },
+        "soft_weights": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "family_cohesion": { "type": "integer", "minimum": 0, "default": 10 },
+            "vip_stage_proximity": { "type": "integer", "minimum": 0, "default": 8 },
+            "elder_stage_or_quiet": { "type": "integer", "minimum": 0, "default": 6 },
+            "dietary_grouping": { "type": "integer", "minimum": 0, "default": 3 },
+            "zone_preference": { "type": "integer", "minimum": 0, "default": 5 }
+          },
+          "default": {}
+        }
+      }
+    }
+  }
+}

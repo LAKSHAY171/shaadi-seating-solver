@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://shaadi-seating-solver/schemas/seating_output.schema.json",
+  "title": "ShaadiSeatingOutput",
+  "description": "Canonical output contract returned by Shaadi Seating Solver.",
+  "type": "object",
+  "required": ["event_id", "status", "solve_time_ms", "metrics", "assignments", "conflicts"],
+  "additionalProperties": false,
+  "properties": {
+    "event_id": { "type": "string" },
+    "status": {
+      "type": "string",
+      "enum": ["OPTIMAL", "FEASIBLE", "INFEASIBLE", "ERROR"]
+    },
+    "solve_time_ms": { "type": "number", "minimum": 0 },
+    "metrics": {
+      "type": "object",
+      "required": [
+        "total_guests",
+        "assigned_guests",
+        "tables_used",
+        "hard_violations",
+        "soft_score",
+        "baseline_hard_violations",
+        "baseline_soft_score"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "total_guests": { "type": "integer", "minimum": 0 },
+        "assigned_guests": { "type": "integer", "minimum": 0 },
+        "tables_used": { "type": "integer", "minimum": 0 },
+        "hard_violations": { "type": "integer", "minimum": 0 },
+        "soft_score": { "type": "number" },
+        "baseline_hard_violations": { "type": "integer", "minimum": 0 },
+        "baseline_soft_score": { "type": "number" }
+      }
+    },
+    "assignments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["table_id", "table_name", "zone", "capacity", "guest_ids"],
+        "additionalProperties": false,
+        "properties": {
+          "table_id": { "type": "string" },
+          "table_name": { "type": "string" },
+          "zone": { "type": "string" },
+          "capacity": { "type": "integer" },
+          "guest_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["conflict_id", "severity", "category", "description", "involved_guest_ids"],
+        "additionalProperties": false,
+        "properties": {
+          "conflict_id": { "type": "string" },
+          "severity": { "type": "string", "enum": ["hard", "soft"] },
+          "category": { "type": "string" },
+          "description": { "type": "string" },
+          "involved_guest_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "suggested_relaxation": { "type": ["string", "null"], "default": null }
+        }
+      }
+    }
+  }
+}
