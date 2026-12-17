@@ -21,7 +21,8 @@
         "name": { "type": "string", "minLength": 1 },
         "max_solve_seconds": { "type": "number", "minimum": 1, "maximum": 25, "default": 15 },
         "random_seed": { "type": "integer", "default": 42 },
-        "num_workers": { "type": "integer", "minimum": 1, "default": 1 }
+        "num_workers": { "type": "integer", "minimum": 1, "default": 1 },
+        "allow_relaxation": { "type": "boolean", "default": true }
       }
     },
     "tables": {

@@ -12,11 +12,11 @@
 - Output contract: `schemas/seating_output.schema.json`
 
 ## Solver Execution & Validation Pipeline
-1. **Preflight Validation:** Runs structural and capacity checks (duplicate IDs, unknown references, empty `party_id`, merged-unit contradictions, oversized units, capacity/accessibility shortfalls, and 2,000-pair soft cap). Structural errors return `INVALID_INPUT`; impossible capacity/accessibility shortfalls return `INFEASIBLE`; unavoidable soft penalties populate `warnings[]`.
+1. **Preflight Validation:** Runs structural and capacity checks (duplicate IDs, unknown references, empty `party_id`, merged-unit contradictions, pin conflicts, oversized units, capacity/accessibility shortfalls, 2,000 soft-pair / 5,000 total-pair caps, and `maximum_objective < 2**62` overflow check). Structural errors return `INVALID_INPUT`; impossible capacity/accessibility shortfalls return `INFEASIBLE`; unavoidable soft penalties populate `warnings[]`.
 2. **Greedy Baseline:** Computes a fast greedy arrangement used both as a benchmark (`baseline_hard_violations`, `baseline_total_soft_penalty`) and as a potential CP-SAT solver hint.
-3. **Primary CP-SAT Solve (60% time budget):** Runs deterministic CP-SAT (`num_workers=1` in tests) within `event.max_solve_seconds` (max 25s).
-4. **Infeasibility Relaxation (40% time budget, only on strict `INFEASIBLE`):** Relaxes only `must_separate` and `hard_zone_preferences` with `relaxable=true` using the complete big-$M$ upper bound. Sets `relaxation_applied: true` and reports relaxed constraint IDs in `conflicts[]`. `UNKNOWN` never triggers relaxation; if the relaxed phase times out, returns `UNKNOWN` with `relaxation_applied: false` and explains both outcomes in `conflicts[]`.
-5. **Independent Validator:** Recomputes `hard_violations` and `total_soft_penalty` directly from `assignments[]` (excluding big-$M$), while preserving top-level `objective` and `best_bound`.
+3. **Primary CP-SAT Solve (60% time budget when `allow_relaxation=true`, 100% when `false`):** Runs deterministic CP-SAT (`num_workers=1` in tests) within `event.max_solve_seconds` (max 25s).
+4. **Infeasibility Relaxation (40% time budget, only when `allow_relaxation=true` and strict returns `INFEASIBLE`):** Relaxes per-`constraint_id` `must_separate` and `hard_zone_preferences` (`relaxable=true`) using the complete big-$M$ upper bound. Sets `relaxation_applied: true` and reports relaxed constraint IDs in `conflicts[]`. `UNKNOWN` never triggers relaxation; if the relaxed phase times out, returns `UNKNOWN` with `relaxation_applied: false` and explains both outcomes in `conflicts[]`.
+5. **Independent Validator:** Recomputes `hard_violations` and `total_soft_penalty` directly from `assignments[]` (excluding big-$M$), while preserving top-level `objective` and `best_bound` (both `null` when no assignment/bound exists).
 
 ## Benchmarking & Performance Plan
 - Benchmark datasets: **30, 50, 100, 200, and 400 guests**.
