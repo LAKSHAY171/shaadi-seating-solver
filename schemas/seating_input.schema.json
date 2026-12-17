@@ -4,9 +4,14 @@
   "title": "ShaadiSeatingInput",
   "description": "Canonical input contract for Shaadi Seating Solver (MVP).",
   "type": "object",
-  "required": ["event", "tables", "guests", "constraints"],
+  "required": ["schema_version", "event", "tables", "guests", "constraints"],
   "additionalProperties": false,
   "properties": {
+    "schema_version": {
+      "type": "string",
+      "minLength": 1,
+      "default": "1.0.0"
+    },
     "event": {
       "type": "object",
       "required": ["event_id", "name"],
@@ -71,12 +76,6 @@
           "pinned_table_id": {
             "type": ["string", "null"],
             "minLength": 1,
-            "default": null
-          },
-          "allowed_table_ids": {
-            "type": ["array", "null"],
-            "minItems": 1,
-            "items": { "type": "string", "minLength": 1 },
             "default": null
           }
         }
@@ -150,7 +149,7 @@
         },
         "hard_zone_preferences": {
           "type": "array",
-          "description": "Hard constraint (relaxable on strict INFEASIBLE): guest must sit in one of preferred_zones.",
+          "description": "Hard constraint (relaxable on strict INFEASIBLE when relaxable=true): guest must sit in one of preferred_zones.",
           "items": {
             "type": "object",
             "required": ["constraint_id", "guest_id", "preferred_zones"],
@@ -162,7 +161,8 @@
                 "type": "array",
                 "minItems": 1,
                 "items": { "type": "string", "enum": ["stage_front", "main_hall", "exit_near", "quiet_corner"] }
-              }
+              },
+              "relaxable": { "type": "boolean", "default": true }
             }
           },
           "default": []

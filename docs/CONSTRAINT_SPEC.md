@@ -37,10 +37,9 @@
 | Table capacity | **Hard** | **No** | $\sum_{u \in U} \text{seats}(u) \cdot x[u, t] \le \text{capacity}(t) \quad \forall t \in T$ |
 | Accessibility / step-free | **Hard** | **No** | $x[u, t] = 0$ if $\exists g \in u: \text{wheelchair\_required}(g) \land \neg \text{wheelchair\_accessible}(t)$ |
 | Pinned table (`pinned_table_id`) | **Hard** | **No** | Applies to entire merged unit $u$; $x[u, t_{\text{pin}}] = 1$ |
-| Allowed tables (`allowed_table_ids`) | **Hard** | **No** | $x[u, t] = 0$ if $t \notin \bigcap_{g \in u} \text{allowed\_table\_ids}(g)$ |
 | `must_together` | **Hard** | **No** | Implemented via pre-model transitive merging into $U$ |
 | `must_separate` | **Hard** | **Yes** | $x[u(a), t] + x[u(b), t] \le 1 \quad \forall t \in T$ (unless relaxed) |
-| `hard_zone_preferences` | **Hard** | **Yes** | $x[u(g), t] = 0$ if $z(t) \notin \text{preferred\_zones}(g)$ (unless relaxed) |
+| `hard_zone_preferences` | **Hard** | **If `relaxable=true`** | $x[u(g), t] = 0$ if $z(t) \notin \text{preferred\_zones}(g)$ (relaxable only when `relaxable: true`, default `true`) |
 | `keep_together` | **Soft** | N/A | Penalizes assigning $u(a)$ and $u(b)$ to different tables |
 | `avoid_together` | **Soft** | N/A | Penalizes assigning $u(a)$ and $u(b)$ to the same table |
 | `soft_zone_preferences` | **Soft** | N/A | Penalizes assigning $u(g)$ to a table outside `preferred_zones(g)` |
@@ -50,7 +49,7 @@
 ## 3. Soft Objectives & Starting Weights
 
 All soft penalties are **non-negative integer terms**. The solver minimizes their sum.
-`metrics.total_soft_penalty` (and `metrics.baseline_total_soft_penalty`) is the **integer sum of all soft-constraint penalties independently recomputed by the validator** from the final assignment, **excluding** any big-$M$ relaxation penalty. `metrics.raw_solver_objective` preserves the raw CP-SAT objective (which includes big-$M$ terms if relaxation was applied).
+`metrics.total_soft_penalty` (and `metrics.baseline_total_soft_penalty`) is the **integer sum of all soft-constraint penalties independently recomputed by the validator** from the final assignment, **excluding** any big-$M$ relaxation penalty. Top-level `objective` preserves the raw CP-SAT objective (which includes big-$M$ terms if relaxation was applied), and `best_bound` records the solver's best objective bound (both `null` when no solution/bound exists).
 
 ### Configurable Starting Weights (Initial Product Assumptions)
 
@@ -101,14 +100,18 @@ For each active pair $c = (u(a), u(b), w_c)$ with $w_c > 0$ (skip auxiliary vari
 - **`avoid_together`:** For each table $t \in T$, binary $q_{c, t} \in \{0, 1\}$ with:
   $$q_{c, t} \ge x[u(a), t] + x[u(b), t] - 1$$
   Penalty: $w_c \cdot \sum_{t \in T} q_{c, t}$ (equals $w_c$ when $u(a)$ and $u(b)$ share a table, $0$ otherwise).
-- Preflight handles self-pairs, reversed duplicate pairs, and pairs collapsed into the same merged unit.
+- Deduplicate pairs at the **merged-unit level** first (including self-pairs and reversed pairs).
+- Pairs where $u(a) = u(b)$ (both guests belong to the same merged unit) are **constants** (no auxiliary variables):
+  - `keep_together` inside one merged unit has constant penalty `0`.
+  - `avoid_together` inside one merged unit has unavoidable constant penalty `weight` (included in `total_soft_penalty`, `warnings[]`, and the big-$M$ bound).
 
 ### S6. Soft Zone Preferences ($w_{\text{zone}} = 5$)
 Input: `constraints.soft_zone_preferences[]`, each `{constraint_id, guest_id, preferred_zones, weight}`.
 For each entry $c = (g, Z_c, w_c)$ with $w_c > 0$:
 - Penalty:
   $$P_{\text{zone}, c} = w_c \cdot \sum_{t \in T: z(t) \notin Z_c} x[u(g), t]$$
-  (No extra auxiliary variable required—linear directly in $x[u(g), t]$.)
+- Maximum penalty for a single soft zone preference equals its `weight` $w_c$ (incurred iff $u(g)$ is placed at a table outside $Z_c$).
+- Hard zone preferences (`constraints.hard_zone_preferences[]`) remain strictly separate and prohibit assignments outside `preferred_zones` ($x[u(g), t] = 0$ for $z(t) \notin Z_c$).
 
 ### S7. Table Balance ($w_{\text{balance}} = 0$)
 Disabled (`0`) by default in MVP so it does not conflict with family cohesion.
@@ -119,23 +122,25 @@ Disabled (`0`) by default in MVP so it does not conflict with family cohesion.
 
 Relaxation is triggered **only** after a strict solve returns `INFEASIBLE` (never on `UNKNOWN`).
 - **Time budget split:** 60% strict phase / 40% relaxed phase (tunable starting policy, not a proven optimum).
-- **Relaxable hard constraints:** Only `must_separate` (binary slack $r_c \in \{0, 1\}$: $x[u(a), t] + x[u(b), t] \le 1 + r_c$) and `hard_zone_preferences` (binary slack $r_c \in \{0, 1\}$: $\sum_{t: z(t) \notin Z_c} x[u(g), t] \le r_c$).
-- **Non-relaxable hard constraints:** Exactly-one assignment, capacity, accessibility, pinned tables, `allowed_table_ids`, and `must_together`.
+- **Relaxed-phase timeout:** If strict solving proves `INFEASIBLE` but relaxed solving times out without finding a solution (`UNKNOWN`), return `status = "UNKNOWN"`, `relaxation_applied = false`, `objective = null`, `best_bound = null`, and explain both outcomes (strict solve proved infeasible; relaxed solve timed out) in `conflicts[]`.
+- **Relaxable hard constraints:** Only `must_separate` (always relaxable; binary slack $r_c \in \{0, 1\}$: $x[u(a), t] + x[u(b), t] \le 1 + r_c$) and `hard_zone_preferences` with `relaxable == true` (default `true`; binary slack $r_c \in \{0, 1\}$: $\sum_{t: z(t) \notin Z_c} x[u(g), t] \le r_c$).
+- **Non-relaxable hard constraints:** Exactly-one assignment, capacity, accessibility, pinned tables, `must_together`, and `hard_zone_preferences` with `relaxable == false`.
 
 ### Complete Big-$M$ Upper Bound Derivation
 To guarantee that relaxing **any single** hard constraint costs strictly more than all possible soft-penalty improvements combined, set:
-$$M = 1 + U_{\text{soft}}$$
-where $U_{\text{soft}}$ sums the worst-case upper bound of every active soft objective term:
-1. **Family cohesion:** $U_{\text{family}} = w_{\text{family}} \cdot \sum_{f: |U_f| \ge 2} \big(\min(|U_f|, |T|) - 1\big)$
-2. **VIP proximity:** $U_{\text{vip}} = w_{\text{vip}} \cdot |G_{\text{vip}}| \cdot \max_{t \in T} c_{\text{vip}}[z(t)]$
-3. **Elder preference:** $U_{\text{elder}} = w_{\text{elder}} \cdot |G_{\text{elder}}| \cdot \max_{t \in T} c_{\text{elder}}[z(t)]$
-4. **Dietary grouping:** $U_{\text{diet}} = w_{\text{diet}} \cdot \sum_{d \in D_{\text{present}}} \big(\min(|U_d|, |T|) - 1\big)$
-5. **Pairwise `keep_together`:** $U_{\text{keep}} = \sum_{c \in C_{\text{keep}}} w_c$
-6. **Pairwise `avoid_together`:** $U_{\text{avoid}} = \sum_{c \in C_{\text{avoid}}} w_c$
-7. **Soft zone preferences:** $U_{\text{zone}} = \sum_{c \in C_{\text{soft\_zone}}} w_c$
-8. **Table balance:** $U_{\text{balance}} = 0$ (or $w_{\text{balance}} \cdot \sum_{t \in T} \text{capacity}(t)$ if enabled)
+$$M = 1 + B_{\text{fam}} + B_{\text{vip}} + B_{\text{eld}} + B_{\text{diet}} + B_{\text{keep}} + B_{\text{avoid}} + B_{\text{zone}} + B_{\text{bal}}$$
+where:
+1. $B_{\text{fam}} = w_{\text{fam}} \cdot \sum_{f: n_f \ge 2} \big(\min(n_f, |T|) - 1\big)$ ($n_f = |U_f|$)
+2. $B_{\text{vip}} = w_{\text{vip}} \cdot 2 \cdot |G_{\text{vip}}|$
+3. $B_{\text{eld}} = w_{\text{eld}} \cdot 2 \cdot |G_{\text{elder}}|$
+4. $B_{\text{diet}} = w_{\text{diet}} \cdot \sum_{d \in D_{\text{present}}} \big(\min(n_d, |T|) - 1\big)$ ($n_d = |U_d|$)
+5. $B_{\text{keep}} = \sum \text{active } \text{keep\_together} \text{ pair weights}$ (post unit-deduplication)
+6. $B_{\text{avoid}} = \sum \text{active } \text{avoid\_together} \text{ pair weights}$ (including unavoidable in-unit constant penalties)
+7. $B_{\text{zone}} = \sum \text{active } \text{soft\_zone\_preferences} \text{ weights}$
+8. $B_{\text{bal}} = 0$ (for MVP)
 
-$$M = 1 + U_{\text{family}} + U_{\text{vip}} + U_{\text{elder}} + U_{\text{diet}} + U_{\text{keep}} + U_{\text{avoid}} + U_{\text{zone}} + U_{\text{balance}}$$
+**Signed 64-bit CP-SAT Integer Overflow Verification:**  
+CP-SAT uses signed 64-bit integers (max $2^{63} - 1 \approx 9.22 \times 10^{18}$). For 400 guests, 50 tables, and up to 2,000 soft pairs with standard weights ($\le 10^3$), $M < 10^7$, and even relaxing all relaxable constraints ($\le 10^4$) yields $\text{max\_objective} < 10^{11} \ll 9.22 \times 10^{18}$. Preflight also verifies $\text{max\_objective} \le 2^{63} - 1$ before building the CP-SAT model.
 
 Relaxed objective: $\min \left( M \cdot \sum_{c \in C_{\text{relaxable}}} r_c + P_{\text{soft}} \right)$.  
 An independent validator recomputes all hard/soft violations from the final `assignments[]` rather than trusting solver auxiliary variables.
@@ -153,14 +158,14 @@ An independent validator recomputes all hard/soft violations from the final `ass
 7. Merged unit with `wheelchair_required` having $\text{seats}(u) > \max_{t \in T_{\text{acc}}} \text{capacity}(t)$ → `INFEASIBLE` (preflight)
 8. `must_separate` pair inside the same merged unit → `INVALID_INPUT`
 9. Contradictory `pinned_table_id` across members of the same merged unit → `INVALID_INPUT`
-10. Pinned unit assigned to an inaccessible or disallowed table → `INVALID_INPUT`
+10. Pinned unit assigned to an inaccessible table → `INVALID_INPUT`
 11. Pinned units collectively exceeding a table's capacity → `INFEASIBLE` (preflight)
 12. Total seat demand exceeding total table capacity → `INFEASIBLE` (preflight)
 13. Step-free seat demand exceeding total accessible table capacity → `INFEASIBLE` (preflight, `ACCESSIBILITY_SHORTFALL`). *(Note: passing this check does not guarantee feasibility; packing constraints can still cause strict `INFEASIBLE`.)*
-14. Separation graph clique/component requiring more mutually separated units than $|T|$ → `INFEASIBLE` (preflight)
-15. Self-pairs (`guest_a == guest_b`) and duplicate/reversed pairs (normalized/deduplicated or flagged)
-16. Unavoidable soft penalties (e.g., `keep_together` + `must_separate` on same pair, or `keep_together` pair exceeding max table capacity, or VIP demand exceeding `stage_front` capacity) → `severity: "warning"` in `conflicts[]`
-17. Explicit soft-pair cap: max **2,000** explicit pairwise soft constraints (`keep_together` + `avoid_together`) → `INVALID_INPUT` if exceeded.
+14. Cheap separation-conflict checks only (e.g., $|T| < 2$ with any `must_separate`, or simple degree/triangle check where mutually separated units exceed $|T|$) → `INFEASIBLE` (preflight). *Do not attempt exhaustive maximum-clique computation; let CP-SAT handle general cases.*
+15. Self-pairs (`guest_a == guest_b`) and duplicate/reversed pairs (deduplicated at merged-unit level; in-unit pairs treated as constants)
+16. Unavoidable soft penalties (e.g., `keep_together` + `must_separate` on same pair, `avoid_together` inside one merged unit, or VIP demand exceeding `stage_front` capacity) → emitted in `warnings[]` (`code`, `message`, `constraint_ids`, `guest_ids`)
+17. Explicit soft-pair cap: exceeding **2,000** explicit pairwise soft constraints (`keep_together` + `avoid_together`) → `INVALID_INPUT` (never silently truncate).
 
 ---
 
@@ -196,5 +201,5 @@ An independent validator recomputes all hard/soft violations from the final `ass
 ### Required Test Variants
 - **(a) `T1` is not step-free:** Preflight returns `status = "INFEASIBLE"`, `conflicts[]` contains `category = "ACCESSIBILITY_SHORTFALL"`.
 - **(b) Add `must_separate(G1, G2)`:** `G1, G2 ∈ P1` → preflight returns `status = "INVALID_INPUT"` (merged-party contradiction).
-- **(c) Add `must_separate(G7, G8)`:** Strict solve returns `status = "OPTIMAL"`, `relaxation_applied = false`, `total_soft_penalty = 18` (`keep_together` penalty `8` + `FD` split penalty `10`), 4 equivalent optimal arrangements, plus a preflight warning for unavoidable soft penalty.
-- **(d) Add `must_separate(G1, G4)` and `hard_zone_preferences(G1, ["main_hall"])` (assuming `T1` is the only accessible table, and `G1` is forced with `P1` to `T1` with `G4`):** Strict solve is `INFEASIBLE` (`G4` requires `T1` for step-free access, `P1` of size 3 must fill the remaining 3 seats of `T1` since `T2`/`T3` only have 4 seats and `G1` is in `P1` + `G4` takes `T1`? Wait: `P1` size 3 could sit at `T2` if `G1` is in `main_hall` (`T2` is `main_hall`), leaving `G4` alone at `T1` and splitting `FA`—unless `T1` is the only `main_hall` table! Notice Claude's variant (d) explicitly states `main_hall (T1 only)`, i.e., `T2` is NOT `main_hall`, e.g., `T2` is `exit_near`). With `T1` as the only `main_hall` and only step-free table, strict solve is `INFEASIBLE`; relaxed solve returns `status = "OPTIMAL"`, `relaxation_applied = true`, relaxing `must_separate(G1, G4)` in `conflicts[]`, `total_soft_penalty = 0`, `raw_solver_objective = M`.
+- **(c) Add `must_separate(G7, G8)`:** Strict solve returns `status = "OPTIMAL"`, `relaxation_applied = false`, `total_soft_penalty = 18` (`keep_together` penalty `8` + `FD` split penalty `10`), 4 equivalent optimal arrangements, plus an unavoidable-soft-penalty entry in `warnings[]`.
+- **(d) Add `must_separate(G1, G4)` and `hard_zone_preferences(G1, ["main_hall"])` with `T1` as the only `main_hall` and only step-free table (e.g. `T2` is `exit_near`):** Strict solve is `INFEASIBLE`; relaxed solve returns `status = "OPTIMAL"`, `relaxation_applied = true`, relaxing `must_separate(G1, G4)` in `conflicts[]`, `total_soft_penalty = 0`, `objective = M`.

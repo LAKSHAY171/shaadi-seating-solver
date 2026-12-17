@@ -5,16 +5,21 @@
   "description": "Canonical output contract returned by Shaadi Seating Solver (MVP).",
   "type": "object",
   "required": [
+    "schema_version",
     "event_id",
     "status",
     "relaxation_applied",
     "solve_time_ms",
+    "objective",
+    "best_bound",
     "metrics",
     "assignments",
-    "conflicts"
+    "conflicts",
+    "warnings"
   ],
   "additionalProperties": false,
   "properties": {
+    "schema_version": { "type": "string", "minLength": 1 },
     "event_id": { "type": "string" },
     "status": {
       "type": "string",
@@ -23,9 +28,17 @@
     },
     "relaxation_applied": {
       "type": "boolean",
-      "description": "True only when relaxation was triggered after a strict INFEASIBLE solve."
+      "description": "True only when a relaxed solve succeeded after strict INFEASIBLE."
     },
     "solve_time_ms": { "type": "number", "minimum": 0 },
+    "objective": {
+      "type": ["integer", "null"],
+      "description": "Raw CP-SAT objective value (may include big-M relaxation penalties when relaxation_applied=true); null when no solution exists."
+    },
+    "best_bound": {
+      "type": ["number", "null"],
+      "description": "CP-SAT best objective bound; null when no meaningful bound exists."
+    },
     "metrics": {
       "type": "object",
       "required": [
@@ -35,8 +48,7 @@
         "hard_violations",
         "total_soft_penalty",
         "baseline_hard_violations",
-        "baseline_total_soft_penalty",
-        "raw_solver_objective"
+        "baseline_total_soft_penalty"
       ],
       "additionalProperties": false,
       "properties": {
@@ -54,10 +66,6 @@
           "type": "integer",
           "minimum": 0,
           "description": "Sum of all soft-constraint penalties for the greedy baseline, independently recomputed, excluding big-M."
-        },
-        "raw_solver_objective": {
-          "type": ["integer", "null"],
-          "description": "Raw CP-SAT objective value (may include big-M relaxation penalties when relaxation_applied=true); null if no solve produced an objective."
         }
       }
     },
@@ -99,7 +107,7 @@
             "type": "array",
             "items": { "type": "string" }
           },
-          "severity": { "type": "string", "enum": ["hard", "soft", "warning"] },
+          "severity": { "type": "string", "enum": ["hard", "soft"] },
           "category": { "type": "string" },
           "description": { "type": "string" },
           "involved_guest_ids": {
@@ -107,6 +115,26 @@
             "items": { "type": "string" }
           },
           "suggested_relaxation": { "type": ["string", "null"], "default": null }
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "message", "constraint_ids", "guest_ids"],
+        "additionalProperties": false,
+        "properties": {
+          "code": { "type": "string" },
+          "message": { "type": "string" },
+          "constraint_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "guest_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
         }
       }
     }
