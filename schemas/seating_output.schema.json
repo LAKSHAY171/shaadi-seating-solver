@@ -2,17 +2,43 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://shaadi-seating-solver/schemas/seating_output.schema.json",
   "title": "ShaadiSeatingOutput",
-  "description": "Canonical output contract returned by Shaadi Seating Solver.",
+  "description": "Canonical output contract returned by Shaadi Seating Solver (MVP).",
   "type": "object",
-  "required": ["event_id", "status", "solve_time_ms", "metrics", "assignments", "conflicts"],
+  "required": [
+    "schema_version",
+    "event_id",
+    "status",
+    "relaxation_applied",
+    "solve_time_ms",
+    "objective",
+    "best_bound",
+    "metrics",
+    "assignments",
+    "conflicts",
+    "warnings"
+  ],
   "additionalProperties": false,
   "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
     "event_id": { "type": "string" },
     "status": {
       "type": "string",
-      "enum": ["OPTIMAL", "FEASIBLE", "INFEASIBLE", "ERROR"]
+      "description": "Solver outcome. UNKNOWN: no valid assignment was produced within the time limit; strict infeasibility may or may not have been proven (consult conflicts for which phase completed). OPTIMAL with relaxation_applied=true means optimal for the relaxed objective only.",
+      "enum": ["OPTIMAL", "FEASIBLE", "INFEASIBLE", "UNKNOWN", "INVALID_INPUT"]
+    },
+    "relaxation_applied": {
+      "type": "boolean",
+      "description": "True only when a relaxed solve succeeded after strict INFEASIBLE."
     },
     "solve_time_ms": { "type": "number", "minimum": 0 },
+    "objective": {
+      "type": ["integer", "null"],
+      "description": "Raw CP-SAT objective value (may include big-M relaxation penalties when relaxation_applied=true); null when no solution exists."
+    },
+    "best_bound": {
+      "type": ["number", "null"],
+      "description": "CP-SAT best objective bound; null when no meaningful bound exists."
+    },
     "metrics": {
       "type": "object",
       "required": [
@@ -20,32 +46,49 @@
         "assigned_guests",
         "tables_used",
         "hard_violations",
-        "soft_score",
+        "total_soft_penalty",
         "baseline_hard_violations",
-        "baseline_soft_score"
+        "baseline_total_soft_penalty"
       ],
       "additionalProperties": false,
       "properties": {
         "total_guests": { "type": "integer", "minimum": 0 },
         "assigned_guests": { "type": "integer", "minimum": 0 },
         "tables_used": { "type": "integer", "minimum": 0 },
-        "hard_violations": { "type": "integer", "minimum": 0 },
-        "soft_score": { "type": "number" },
-        "baseline_hard_violations": { "type": "integer", "minimum": 0 },
-        "baseline_soft_score": { "type": "number" }
+        "hard_violations": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Number of violated hard constraint IDs independently recomputed from the final assignment; null when no assignment exists."
+        },
+        "total_soft_penalty": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Sum of all soft-constraint penalties independently recomputed by the validator, excluding big-M relaxation penalties. Null when no valid assignment exists."
+        },
+        "baseline_hard_violations": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Number of violated hard constraint IDs for the greedy baseline; null when no baseline assignment exists."
+        },
+        "baseline_total_soft_penalty": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Sum of all soft-constraint penalties for the greedy baseline, independently recomputed, excluding big-M. Null when no valid assignment exists."
+        }
       }
     },
     "assignments": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["table_id", "table_name", "zone", "capacity", "guest_ids"],
+        "required": ["table_id", "table_name", "zone", "capacity", "seats_used", "guest_ids"],
         "additionalProperties": false,
         "properties": {
           "table_id": { "type": "string" },
           "table_name": { "type": "string" },
           "zone": { "type": "string" },
-          "capacity": { "type": "integer" },
+          "capacity": { "type": "integer", "minimum": 1 },
+          "seats_used": { "type": "integer", "minimum": 0 },
           "guest_ids": {
             "type": "array",
             "items": { "type": "string" }
@@ -57,12 +100,45 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["conflict_id", "severity", "category", "description", "involved_guest_ids"],
+        "required": [
+          "conflict_id",
+          "constraint_ids",
+          "severity",
+          "category",
+          "description",
+          "involved_guest_ids"
+        ],
         "additionalProperties": false,
         "properties": {
           "conflict_id": { "type": "string" },
+          "constraint_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
           "severity": { "type": "string", "enum": ["hard", "soft"] },
-          "category": { "type": "string" },
+          "category": {
+            "type": "string",
+            "enum": [
+              "DUPLICATE_ID",
+              "UNKNOWN_REFERENCE",
+              "INVALID_PARTY",
+              "UNIT_CONTRADICTION",
+              "PIN_CONTRADICTION",
+              "PAIR_LIMIT_EXCEEDED",
+              "CAPACITY_SHORTFALL",
+              "ACCESSIBILITY_SHORTFALL",
+              "OVERSIZED_UNIT",
+              "SEPARATION_CONFLICT",
+              "RELAXED_CONSTRAINT",
+              "STRICT_INFEASIBLE",
+              "RELAXED_INFEASIBLE",
+              "SOLVER_TIMEOUT",
+              "STRICT_INFEASIBLE_RELAX_TIMEOUT",
+              "SCHEMA_VIOLATION",
+              "OBJECTIVE_OVERFLOW",
+              "SELF_PAIR"
+            ]
+          },
           "description": { "type": "string" },
           "involved_guest_ids": {
             "type": "array",
@@ -71,6 +147,115 @@
           "suggested_relaxation": { "type": ["string", "null"], "default": null }
         }
       }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "message", "constraint_ids", "guest_ids"],
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "UNAVOIDABLE_SOFT_PENALTY",
+              "VIP_OVER_STAGE_CAPACITY",
+              "KEEP_SEPARATE_CONFLICT",
+              "AVOID_IN_UNIT"
+            ]
+          },
+          "message": { "type": "string" },
+          "constraint_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "guest_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": { "enum": ["INFEASIBLE", "UNKNOWN", "INVALID_INPUT"] }
+        }
+      },
+      "then": {
+        "properties": {
+          "relaxation_applied": { "const": false },
+          "assignments": { "maxItems": 0 },
+          "conflicts": { "minItems": 1 },
+          "objective": { "type": "null" },
+          "best_bound": { "type": "null" },
+          "metrics": {
+            "properties": {
+              "hard_violations": { "type": "null" },
+              "total_soft_penalty": { "type": "null" },
+              "baseline_hard_violations": { "type": "null" },
+              "baseline_total_soft_penalty": { "type": "null" },
+              "assigned_guests": { "const": 0 },
+              "tables_used": { "const": 0 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": { "enum": ["OPTIMAL", "FEASIBLE"] }
+        }
+      },
+      "then": {
+        "properties": {
+          "assignments": { "minItems": 1 },
+          "objective": { "type": "integer" },
+          "metrics": {
+            "properties": {
+              "hard_violations": { "type": "integer" },
+              "total_soft_penalty": { "type": "integer" }
+            }
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "relaxation_applied": { "const": false }
+              }
+            },
+            "then": {
+              "properties": {
+                "metrics": {
+                  "properties": {
+                    "hard_violations": { "const": 0 }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "relaxation_applied": { "const": true }
+              }
+            },
+            "then": {
+              "properties": {
+                "metrics": {
+                  "properties": {
+                    "hard_violations": { "type": "integer", "minimum": 1 }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
 }

@@ -2,11 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://shaadi-seating-solver/schemas/seating_input.schema.json",
   "title": "ShaadiSeatingInput",
-  "description": "Canonical input contract for Shaadi Seating Solver.",
+  "description": "Canonical input contract for Shaadi Seating Solver (MVP).",
   "type": "object",
-  "required": ["event", "tables", "guests", "constraints"],
+  "required": ["schema_version", "event", "tables", "guests", "constraints"],
   "additionalProperties": false,
   "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0",
+      "default": "1.0.0"
+    },
     "event": {
       "type": "object",
       "required": ["event_id", "name"],
@@ -14,8 +19,15 @@
       "properties": {
         "event_id": { "type": "string", "minLength": 1 },
         "name": { "type": "string", "minLength": 1 },
-        "max_solve_seconds": { "type": "number", "minimum": 1, "maximum": 120, "default": 15 },
-        "random_seed": { "type": "integer", "default": 42 }
+        "max_solve_seconds": { "type": "number", "minimum": 1, "maximum": 25, "default": 15 },
+        "random_seed": { "type": "integer", "default": 42 },
+        "num_workers": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1,
+          "description": "Default 1 is test-oriented for determinism; production API must explicitly configure based on available compute resources."
+        },
+        "allow_relaxation": { "type": "boolean", "default": true }
       }
     },
     "tables": {
@@ -48,16 +60,30 @@
           "guest_id": { "type": "string", "minLength": 1 },
           "name": { "type": "string", "minLength": 1 },
           "family_group": { "type": "string", "minLength": 1 },
-          "side": { "type": "string", "enum": ["bride", "groom", "mutual"] },
+          "side": {
+            "type": "string",
+            "description": "Explicitly ignored in MVP objective.",
+            "enum": ["bride", "groom", "mutual"]
+          },
           "age_group": { "type": "string", "enum": ["child", "adult", "elder"], "default": "adult" },
           "vip": { "type": "boolean", "default": false },
           "wheelchair_required": { "type": "boolean", "default": false },
+          "seats_required": { "type": "integer", "minimum": 1, "maximum": 4, "default": 1 },
           "dietary": {
             "type": "string",
             "enum": ["veg", "jain", "non_veg", "vegan"],
             "default": "veg"
           },
-          "party_id": { "type": ["string", "null"], "default": null }
+          "party_id": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "default": null
+          },
+          "pinned_table_id": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "default": null
+          }
         }
       }
     },
@@ -65,40 +91,110 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "must_sit_together": {
+        "must_together": {
           "type": "array",
+          "maxItems": 5000,
+          "description": "Hard constraint (non-relaxable; merged into solver units): both guests must share a table.",
           "items": {
-            "type": "array",
-            "minItems": 2,
-            "maxItems": 2,
-            "items": { "type": "string" }
+            "type": "object",
+            "required": ["constraint_id", "guest_a", "guest_b"],
+            "additionalProperties": false,
+            "properties": {
+              "constraint_id": { "type": "string", "minLength": 1 },
+              "guest_a": { "type": "string", "minLength": 1 },
+              "guest_b": { "type": "string", "minLength": 1 }
+            }
           },
           "default": []
         },
         "must_separate": {
           "type": "array",
+          "maxItems": 5000,
+          "description": "Hard constraint (relaxable on strict INFEASIBLE): both guests must sit at different tables.",
           "items": {
-            "type": "array",
-            "minItems": 2,
-            "maxItems": 2,
-            "items": { "type": "string" }
+            "type": "object",
+            "required": ["constraint_id", "guest_a", "guest_b"],
+            "additionalProperties": false,
+            "properties": {
+              "constraint_id": { "type": "string", "minLength": 1 },
+              "guest_a": { "type": "string", "minLength": 1 },
+              "guest_b": { "type": "string", "minLength": 1 }
+            }
           },
           "default": []
         },
-        "zone_preferences": {
+        "keep_together": {
           "type": "array",
+          "maxItems": 5000,
+          "description": "Soft preference: penalizes assigning guest_a and guest_b to different tables.",
           "items": {
             "type": "object",
-            "required": ["guest_id", "preferred_zones"],
+            "required": ["constraint_id", "guest_a", "guest_b"],
             "additionalProperties": false,
             "properties": {
-              "guest_id": { "type": "string" },
+              "constraint_id": { "type": "string", "minLength": 1 },
+              "guest_a": { "type": "string", "minLength": 1 },
+              "guest_b": { "type": "string", "minLength": 1 },
+              "weight": { "type": "integer", "minimum": 0, "maximum": 1000 }
+            }
+          },
+          "default": []
+        },
+        "avoid_together": {
+          "type": "array",
+          "maxItems": 5000,
+          "description": "Soft preference: penalizes assigning guest_a and guest_b to the same table.",
+          "items": {
+            "type": "object",
+            "required": ["constraint_id", "guest_a", "guest_b"],
+            "additionalProperties": false,
+            "properties": {
+              "constraint_id": { "type": "string", "minLength": 1 },
+              "guest_a": { "type": "string", "minLength": 1 },
+              "guest_b": { "type": "string", "minLength": 1 },
+              "weight": { "type": "integer", "minimum": 0, "maximum": 1000 }
+            }
+          },
+          "default": []
+        },
+        "hard_zone_preferences": {
+          "type": "array",
+          "maxItems": 5000,
+          "description": "Hard constraint (relaxable on strict INFEASIBLE when relaxable=true): guest must sit in one of preferred_zones.",
+          "items": {
+            "type": "object",
+            "required": ["constraint_id", "guest_id", "preferred_zones"],
+            "additionalProperties": false,
+            "properties": {
+              "constraint_id": { "type": "string", "minLength": 1 },
+              "guest_id": { "type": "string", "minLength": 1 },
               "preferred_zones": {
                 "type": "array",
                 "minItems": 1,
                 "items": { "type": "string", "enum": ["stage_front", "main_hall", "exit_near", "quiet_corner"] }
               },
-              "hard": { "type": "boolean", "default": false }
+              "relaxable": { "type": "boolean", "default": true }
+            }
+          },
+          "default": []
+        },
+        "soft_zone_preferences": {
+          "type": "array",
+          "maxItems": 5000,
+          "description": "Soft preference: penalizes assigning guest outside preferred_zones.",
+          "items": {
+            "type": "object",
+            "required": ["constraint_id", "guest_id", "preferred_zones"],
+            "additionalProperties": false,
+            "properties": {
+              "constraint_id": { "type": "string", "minLength": 1 },
+              "guest_id": { "type": "string", "minLength": 1 },
+              "preferred_zones": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "enum": ["stage_front", "main_hall", "exit_near", "quiet_corner"] }
+              },
+              "weight": { "type": "integer", "minimum": 0, "maximum": 1000 }
             }
           },
           "default": []
@@ -107,11 +203,14 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "family_cohesion": { "type": "integer", "minimum": 0, "default": 10 },
-            "vip_stage_proximity": { "type": "integer", "minimum": 0, "default": 8 },
-            "elder_stage_or_quiet": { "type": "integer", "minimum": 0, "default": 6 },
-            "dietary_grouping": { "type": "integer", "minimum": 0, "default": 3 },
-            "zone_preference": { "type": "integer", "minimum": 0, "default": 5 }
+            "family_cohesion": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 10 },
+            "vip_stage_proximity": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 8 },
+            "elder_preference": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 6 },
+            "dietary_grouping": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 3 },
+            "keep_together_default": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 8 },
+            "avoid_together_default": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 12 },
+            "soft_zone_preference_default": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 5 },
+            "table_balance": { "type": "integer", "const": 0, "default": 0 }
           },
           "default": {}
         }
