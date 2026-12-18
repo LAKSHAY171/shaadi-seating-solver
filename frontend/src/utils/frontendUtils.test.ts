@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { DEFAULT_LENS, getMatchingTableIds } from './lensFilter.ts';
 import { parseGuestsCsv } from './csvImport.ts';
 import { removeTableFromInput } from './eventMutations.ts';
 import { buildMovedAssignments } from './seatingEdits.ts';
+import { DRAFT_SCHEMA_VERSION, parseStudioDraft } from './storage.ts';
 import type { ShaadiSeatingInput, ShaadiSeatingOutput } from '../types/seating.ts';
 
 function makeSampleInput(): ShaadiSeatingInput {
@@ -131,4 +133,71 @@ test('removeTableFromInput blocks last-table deletion and clears pins on removed
     assert.equal(resLast.ok, false);
     if (!resLast.ok) assert.match(resLast.error, /last remaining table/i);
   }
+});
+
+test('parseStudioDraft rejects corrupted JSON, wrong version, and incomplete drafts', () => {
+  assert.equal(parseStudioDraft(null), null);
+  assert.equal(parseStudioDraft('{not-valid-json'), null);
+  assert.equal(parseStudioDraft(JSON.stringify({ version: '0.0.1', input: {} })), null);
+  assert.equal(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: { tables: [] } })), null);
+
+  const validRaw = JSON.stringify({
+    version: DRAFT_SCHEMA_VERSION,
+    savedAt: '2026-12-18T12:00:00Z',
+    input: makeSampleInput(),
+    output: null,
+    isDemoMode: true,
+    demoLabel: '10 Guests',
+  });
+  const parsed = parseStudioDraft(validRaw);
+  assert.ok(parsed);
+  assert.equal(parsed.isDemoMode, true);
+  assert.equal(parsed.demoLabel, '10 Guests');
+});
+
+test('getMatchingTableIds filters by family, side, attributes, conflicts, and query', () => {
+  const input = makeSampleInput();
+  input.guests[0].vip = true;
+  input.guests[2].wheelchair_required = true;
+  const out = makeOutput(['G1', 'G2'], ['G3']);
+  const conflicts = [
+    {
+      conflict_id: 'c1',
+      constraint_ids: ['ms1'],
+      severity: 'hard' as const,
+      category: 'RELAXED_CONSTRAINT',
+      description: 'conflict',
+      involved_guest_ids: ['G3'],
+      suggested_relaxation: null,
+    },
+  ];
+
+  // VIP lens -> T1 only
+  const vipMatches = getMatchingTableIds(out.assignments, input.guests, conflicts, {
+    ...DEFAULT_LENS,
+    category: 'vip',
+  });
+  assert.deepEqual([...vipMatches], ['T1']);
+
+  // Step-Free lens -> T2 only
+  const sfMatches = getMatchingTableIds(out.assignments, input.guests, conflicts, {
+    ...DEFAULT_LENS,
+    category: 'step_free',
+  });
+  assert.deepEqual([...sfMatches], ['T2']);
+
+  // Conflicts lens -> T2 only
+  const confMatches = getMatchingTableIds(out.assignments, input.guests, conflicts, {
+    ...DEFAULT_LENS,
+    category: 'conflicts',
+  });
+  assert.deepEqual([...confMatches], ['T2']);
+
+  // Family FB + Groom side -> T2 only
+  const famMatches = getMatchingTableIds(out.assignments, input.guests, conflicts, {
+    ...DEFAULT_LENS,
+    family: 'FB',
+    side: 'groom',
+  });
+  assert.deepEqual([...famMatches], ['T2']);
 });
