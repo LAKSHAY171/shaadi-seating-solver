@@ -1,0 +1,68 @@
+{
+  "schema_version": "1.0.0",
+  "event": {
+    "event_id": "reference-10-guest",
+    "name": "Reference 10-Guest Shaadi Fixture",
+    "max_solve_seconds": 15,
+    "random_seed": 42,
+    "num_workers": 1,
+    "allow_relaxation": true
+  },
+  "tables": [
+    {
+      "table_id": "T1",
+      "name": "Table 1 (Main Hall Step-Free)",
+      "capacity": 4,
+      "zone": "main_hall",
+      "wheelchair_accessible": true
+    },
+    {
+      "table_id": "T2",
+      "name": "Table 2 (Main Hall)",
+      "capacity": 4,
+      "zone": "main_hall",
+      "wheelchair_accessible": false
+    },
+    {
+      "table_id": "T3",
+      "name": "Table 3 (Quiet Corner)",
+      "capacity": 4,
+      "zone": "quiet_corner",
+      "wheelchair_accessible": false
+    }
+  ],
+  "guests": [
+    { "guest_id": "G1", "name": "G1", "family_group": "FA", "side": "bride", "party_id": "P1" },
+    { "guest_id": "G2", "name": "G2", "family_group": "FA", "side": "bride", "party_id": "P1" },
+    { "guest_id": "G3", "name": "G3", "family_group": "FA", "side": "bride", "party_id": "P1" },
+    { "guest_id": "G4", "name": "G4", "family_group": "FA", "side": "bride", "wheelchair_required": true },
+    { "guest_id": "G5", "name": "G5", "family_group": "FB", "side": "groom" },
+    { "guest_id": "G9", "name": "G9", "family_group": "FB", "side": "groom" },
+    { "guest_id": "G6", "name": "G6", "family_group": "FC", "side": "groom" },
+    { "guest_id": "G10", "name": "G10", "family_group": "FC", "side": "groom" },
+    { "guest_id": "G7", "name": "G7", "family_group": "FD", "side": "mutual" },
+    { "guest_id": "G8", "name": "G8", "family_group": "FD", "side": "mutual" }
+  ],
+  "constraints": {
+    "must_together": [],
+    "must_separate": [
+      { "constraint_id": "ms_g5_g6", "guest_a": "G5", "guest_b": "G6" }
+    ],
+    "keep_together": [
+      { "constraint_id": "kt_g7_g8", "guest_a": "G7", "guest_b": "G8", "weight": 8 }
+    ],
+    "avoid_together": [],
+    "hard_zone_preferences": [],
+    "soft_zone_preferences": [],
+    "soft_weights": {
+      "family_cohesion": 10,
+      "vip_stage_proximity": 0,
+      "elder_preference": 0,
+      "dietary_grouping": 0,
+      "keep_together_default": 8,
+      "avoid_together_default": 0,
+      "soft_zone_preference_default": 0,
+      "table_balance": 0
+    }
+  }
+}
