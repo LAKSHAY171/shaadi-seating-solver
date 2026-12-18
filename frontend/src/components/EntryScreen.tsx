@@ -1,4 +1,7 @@
 interface EntryScreenProps {
+  savedDraftName: string | null;
+  onResumeDraft: () => void;
+  onDiscardDraft: () => void;
   onCreateEvent: () => void;
   onImportCsv: () => void;
   onExploreDemo: (guests: number) => void;
@@ -6,6 +9,9 @@ interface EntryScreenProps {
 }
 
 export function EntryScreen({
+  savedDraftName,
+  onResumeDraft,
+  onDiscardDraft,
   onCreateEvent,
   onImportCsv,
   onExploreDemo,
@@ -21,6 +27,25 @@ export function EntryScreen({
           venue, balance family politics and accessibility, and inspect every table live.
         </p>
       </div>
+
+      {savedDraftName && (
+        <section className="resume-draft-banner" aria-label="Saved local draft">
+          <div>
+            <span className="entry-badge">Browser-Local Draft Available</span>
+            <p>
+              Continue editing <strong>{savedDraftName}</strong> from your local browser storage.
+            </p>
+          </div>
+          <div className="resume-actions">
+            <button type="button" className="btn-primary" onClick={onResumeDraft}>
+              Resume Draft
+            </button>
+            <button type="button" className="btn-ghost" onClick={onDiscardDraft}>
+              Discard Draft
+            </button>
+          </div>
+        </section>
+      )}
 
       <div className="entry-cards">
         <article className="entry-card">

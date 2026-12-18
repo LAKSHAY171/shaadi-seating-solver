@@ -5,6 +5,11 @@ export type MoveBuildResult =
   | { ok: true; nextAssignments: TableAssignment[] }
   | { ok: false; error: string };
 
+/** Guard against stale async solve responses when input changed mid-flight. */
+export function shouldAcceptSolveResult(requestVersion: number, currentVersion: number): boolean {
+  return requestVersion === currentVersion;
+}
+
 /**
  * Build an immutable nextAssignments array for moving a guest's entire merged unit.
  * Rejects locally if source/destination tables are missing or if the unit is split/missing.

@@ -12,6 +12,52 @@ export interface PersistedStudioState {
   demoLabel: string | null;
 }
 
+export type SaveDraftResult =
+  | { ok: true; savedAt: string }
+  | { ok: false; error: string };
+
+function isValidTable(t: unknown): boolean {
+  if (!t || typeof t !== 'object') return false;
+  const obj = t as Record<string, unknown>;
+  return (
+    typeof obj.table_id === 'string' &&
+    obj.table_id.length > 0 &&
+    typeof obj.name === 'string' &&
+    typeof obj.capacity === 'number' &&
+    Number.isInteger(obj.capacity) &&
+    obj.capacity >= 1 &&
+    typeof obj.zone === 'string' &&
+    typeof obj.wheelchair_accessible === 'boolean'
+  );
+}
+
+function isValidGuest(g: unknown): boolean {
+  if (!g || typeof g !== 'object') return false;
+  const obj = g as Record<string, unknown>;
+  return (
+    typeof obj.guest_id === 'string' &&
+    obj.guest_id.length > 0 &&
+    typeof obj.name === 'string' &&
+    typeof obj.family_group === 'string' &&
+    typeof obj.side === 'string'
+  );
+}
+
+function isValidOutput(o: unknown): boolean {
+  if (o === null || o === undefined) return true;
+  if (typeof o !== 'object') return false;
+  const obj = o as Record<string, unknown>;
+  return (
+    typeof obj.status === 'string' &&
+    typeof obj.relaxation_applied === 'boolean' &&
+    typeof obj.solve_time_ms === 'number' &&
+    Boolean(obj.metrics && typeof obj.metrics === 'object') &&
+    Array.isArray(obj.assignments) &&
+    Array.isArray(obj.conflicts) &&
+    Array.isArray(obj.warnings)
+  );
+}
+
 export function parseStudioDraft(raw: string | null): PersistedStudioState | null {
   if (!raw) return null;
   try {
@@ -21,15 +67,29 @@ export function parseStudioDraft(raw: string | null): PersistedStudioState | nul
       typeof parsed !== 'object' ||
       parsed.version !== DRAFT_SCHEMA_VERSION ||
       !parsed.input ||
-      typeof parsed.input !== 'object' ||
-      !parsed.input.event ||
-      typeof parsed.input.event.name !== 'string' ||
-      !Array.isArray(parsed.input.tables) ||
-      !Array.isArray(parsed.input.guests) ||
-      !parsed.input.constraints
+      typeof parsed.input !== 'object'
     ) {
       return null;
     }
+
+    const inp = parsed.input as unknown as Record<string, unknown>;
+    const evt = inp.event as Record<string, unknown> | undefined;
+    if (
+      !evt ||
+      typeof evt !== 'object' ||
+      typeof evt.event_id !== 'string' ||
+      typeof evt.name !== 'string' ||
+      !Array.isArray(inp.tables) ||
+      !inp.tables.every(isValidTable) ||
+      !Array.isArray(inp.guests) ||
+      !inp.guests.every(isValidGuest) ||
+      !inp.constraints ||
+      typeof inp.constraints !== 'object' ||
+      !isValidOutput(parsed.output ?? null)
+    ) {
+      return null;
+    }
+
     return {
       version: DRAFT_SCHEMA_VERSION,
       savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
@@ -56,19 +116,26 @@ export function saveStudioDraft(
   output: ShaadiSeatingOutput | null,
   isDemoMode: boolean,
   demoLabel: string | null,
-): void {
+  storageImpl?: Pick<Storage, 'setItem'>,
+): SaveDraftResult {
+  const savedAt = new Date().toISOString();
   try {
+    const target = storageImpl ?? window.localStorage;
     const payload: PersistedStudioState = {
       version: DRAFT_SCHEMA_VERSION,
-      savedAt: new Date().toISOString(),
+      savedAt,
       input,
       output,
       isDemoMode,
       demoLabel,
     };
-    window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
-  } catch {
-    // Ignore storage quota errors cleanly
+    target.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
+    return { ok: true, savedAt };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to write local draft.',
+    };
   }
 }
 

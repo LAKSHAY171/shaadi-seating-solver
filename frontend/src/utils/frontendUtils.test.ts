@@ -3,8 +3,8 @@ import test from 'node:test';
 import { DEFAULT_LENS, getMatchingTableIds } from './lensFilter.ts';
 import { parseGuestsCsv } from './csvImport.ts';
 import { removeTableFromInput } from './eventMutations.ts';
-import { buildMovedAssignments } from './seatingEdits.ts';
-import { DRAFT_SCHEMA_VERSION, parseStudioDraft } from './storage.ts';
+import { buildMovedAssignments, shouldAcceptSolveResult } from './seatingEdits.ts';
+import { DRAFT_SCHEMA_VERSION, parseStudioDraft, saveStudioDraft } from './storage.ts';
 import type { ShaadiSeatingInput, ShaadiSeatingOutput } from '../types/seating.ts';
 
 function makeSampleInput(): ShaadiSeatingInput {
@@ -153,6 +153,56 @@ test('parseStudioDraft rejects corrupted JSON, wrong version, and incomplete dra
   assert.ok(parsed);
   assert.equal(parsed.isDemoMode, true);
   assert.equal(parsed.demoLabel, '10 Guests');
+
+  // Malformed nested table (capacity <= 0) -> rejected
+  const badTable = makeSampleInput();
+  badTable.tables[0].capacity = 0;
+  assert.equal(
+    parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: badTable, output: null })),
+    null,
+  );
+
+  // Malformed nested guest (empty guest_id) -> rejected
+  const badGuest = makeSampleInput();
+  badGuest.guests[0].guest_id = '';
+  assert.equal(
+    parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: badGuest, output: null })),
+    null,
+  );
+
+  // Malformed nested output (missing assignments array) -> rejected
+  assert.equal(
+    parseStudioDraft(
+      JSON.stringify({
+        version: DRAFT_SCHEMA_VERSION,
+        input: makeSampleInput(),
+        output: { status: 'OPTIMAL', relaxation_applied: false, solve_time_ms: 1 },
+      }),
+    ),
+    null,
+  );
+});
+
+test('saveStudioDraft returns explicit success and catches QuotaExceededError / SecurityError', () => {
+  const input = makeSampleInput();
+  const okStorage = { setItem: () => undefined };
+  const okRes = saveStudioDraft(input, null, false, null, okStorage);
+  assert.equal(okRes.ok, true);
+  if (okRes.ok) assert.ok(okRes.savedAt.length > 0);
+
+  const quotaStorage = {
+    setItem: () => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    },
+  };
+  const failRes = saveStudioDraft(input, null, false, null, quotaStorage);
+  assert.equal(failRes.ok, false);
+  if (!failRes.ok) assert.match(failRes.error, /Quota exceeded/);
+});
+
+test('shouldAcceptSolveResult discards stale responses when input version advances', () => {
+  assert.equal(shouldAcceptSolveResult(3, 3), true);
+  assert.equal(shouldAcceptSolveResult(3, 4), false);
 });
 
 test('getMatchingTableIds filters by family, side, attributes, conflicts, and query', () => {

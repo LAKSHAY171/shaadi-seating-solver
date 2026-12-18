@@ -18,6 +18,7 @@ interface IntelligencePanelProps {
   manualStatus: ManualValidationResult | null;
   validatingMove: boolean;
   localSavedAt: string | null;
+  storageError: string | null;
   onSelectTable: (tableId: string) => void;
   onMoveGuest: (guestId: string, fromTableId: string, toTableId: string) => void;
 }
@@ -58,6 +59,7 @@ export function IntelligencePanel({
   manualStatus,
   validatingMove,
   localSavedAt,
+  storageError,
   onSelectTable,
   onMoveGuest,
 }: IntelligencePanelProps) {
@@ -317,8 +319,14 @@ export function IntelligencePanel({
       )}
 
       <footer className="storage-footer">
-        Browser-local draft storage only (no cloud sync)
-        {localSavedAt ? ` · Saved ${new Date(localSavedAt).toLocaleTimeString()}` : ''}
+        {storageError ? (
+          <span className="error-text">Local autosave failed: {storageError}</span>
+        ) : (
+          <>
+            Browser-local draft storage only (no cloud sync)
+            {localSavedAt ? ` · Saved ${new Date(localSavedAt).toLocaleTimeString()}` : ''}
+          </>
+        )}
       </footer>
     </aside>
   );

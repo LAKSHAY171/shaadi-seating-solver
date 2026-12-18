@@ -107,6 +107,29 @@ h3 {
   font-size: 1rem;
 }
 
+.resume-draft-banner {
+  background: var(--surface);
+  border: 1.5px solid var(--gold);
+  border-radius: var(--radius);
+  padding: 0.9rem 1.25rem;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  box-shadow: 0 3px 10px rgb(44 30 24 / 0.05);
+}
+
+.resume-draft-banner p {
+  margin: 0.25rem 0 0;
+  font-size: 0.92rem;
+}
+
+.resume-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
 .entry-cards {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -114,7 +137,30 @@ h3 {
 }
 
 @media (max-width: 860px) {
-  .entry-cards {
+  .resume-draft-banner {
+  background: var(--surface);
+  border: 1.5px solid var(--gold);
+  border-radius: var(--radius);
+  padding: 0.9rem 1.25rem;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  box-shadow: 0 3px 10px rgb(44 30 24 / 0.05);
+}
+
+.resume-draft-banner p {
+  margin: 0.25rem 0 0;
+  font-size: 0.92rem;
+}
+
+.resume-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.entry-cards {
     grid-template-columns: 1fr;
   }
 }
@@ -409,10 +455,54 @@ select:user-invalid {
   box-shadow: 0 2px 8px rgb(44 30 24 / 0.03);
 }
 
-/* Setup Drawer */
-.setup-drawer {
-  margin-block-end: 0.9rem;
-  border-color: var(--gold);
+/* Real Responsive Slide-Over Drawer (Desktop) & Bottom Sheet (Mobile) */
+.slideover-dialog {
+  border: 0;
+  border-inline-start: 2px solid var(--gold);
+  background: var(--bg);
+  color: var(--text);
+  padding: 1rem 1.25rem;
+  width: min(880px, 92vw);
+  max-width: 92vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0 0 0 auto;
+  box-shadow: -8px 0 30px rgb(44 30 24 / 0.18);
+}
+
+.slideover-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.slideover-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.slideover-dialog::backdrop {
+  background: rgb(44 30 24 / 0.45);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.drawer-scroll-body {
+  flex: 1;
+  overflow-y: auto;
+  padding-inline-end: 0.15rem;
+}
+
+@media (max-width: 640px) {
+  .slideover-dialog {
+    width: 100vw;
+    max-width: 100vw;
+    height: 88dvh;
+    max-height: 88dvh;
+    margin: auto 0 0;
+    border-inline-start: 0;
+    border-block-start: 2px solid var(--gold);
+    border-radius: 16px 16px 0 0;
+    padding: 0.9rem 1rem;
+  }
 }
 
 .drawer-bar {

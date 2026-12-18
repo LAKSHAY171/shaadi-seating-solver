@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { fetchSampleEvent, solveSeating, validateManualAssignment } from './api/client';
 import { EntryScreen } from './components/EntryScreen';
 import { GuestsPanel } from './components/GuestsPanel';
@@ -17,7 +17,7 @@ import type {
 } from './types/seating';
 import { removeTableFromInput } from './utils/eventMutations';
 import { DEFAULT_LENS, type LensFilterState } from './utils/lensFilter';
-import { buildMovedAssignments } from './utils/seatingEdits';
+import { buildMovedAssignments, shouldAcceptSolveResult } from './utils/seatingEdits';
 import { clearStudioDraft, loadStudioDraft, saveStudioDraft } from './utils/storage';
 
 const DEFAULT_WEIGHTS: SoftWeights = {
@@ -96,6 +96,9 @@ function normalizeSample(sample: ShaadiSeatingInput): ShaadiSeatingInput {
 export function App() {
   const initialDraft = loadStudioDraft();
   const [inStudio, setInStudio] = useState<boolean>(initialDraft !== null);
+  const [savedDraftName, setSavedDraftName] = useState<string | null>(
+    initialDraft?.input.event.name ?? null,
+  );
   const [input, setInput] = useState<ShaadiSeatingInput>(
     initialDraft?.input ?? createBlankEvent(),
   );
@@ -103,6 +106,7 @@ export function App() {
   const [isDemoMode, setIsDemoMode] = useState<boolean>(initialDraft?.isDemoMode ?? false);
   const [demoLabel, setDemoLabel] = useState<string | null>(initialDraft?.demoLabel ?? null);
   const [localSavedAt, setLocalSavedAt] = useState<string | null>(initialDraft?.savedAt ?? null);
+  const [storageError, setStorageError] = useState<string | null>(null);
 
   const [activeDrawer, setActiveDrawer] = useState<StudioDrawer>('none');
   const [selectedTableId, setSelectedTableId] = useState<string>(
@@ -116,18 +120,51 @@ export function App() {
   const [manualStatus, setManualStatus] = useState<ManualValidationResult | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
 
+  // Monotonic input version to discard stale async solve/validation responses
+  const inputVersionRef = useRef(0);
+  const drawerRef = useRef<HTMLDialogElement>(null);
+  const pointerDownOutsideRef = useRef(false);
+
+  const updateInput = (
+    updater: ShaadiSeatingInput | ((prev: ShaadiSeatingInput) => ShaadiSeatingInput),
+  ) => {
+    inputVersionRef.current += 1;
+    setInput(updater);
+  };
+
+  // Debounced localStorage autosave (400ms)
   useEffect(() => {
     if (!inStudio) return;
-    saveStudioDraft(input, output, isDemoMode, demoLabel);
-    setLocalSavedAt(new Date().toISOString());
+    const timer = window.setTimeout(() => {
+      const res = saveStudioDraft(input, output, isDemoMode, demoLabel);
+      if (res.ok) {
+        setLocalSavedAt(res.savedAt);
+        setStorageError(null);
+        setSavedDraftName(input.event.name);
+      } else {
+        setStorageError(res.error);
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
   }, [inStudio, input, output, isDemoMode, demoLabel]);
+
+  // Sync native <dialog> slide-over drawer with activeDrawer state
+  useEffect(() => {
+    const dlg = drawerRef.current;
+    if (!dlg) return;
+    if (activeDrawer !== 'none') {
+      if (!dlg.open) dlg.showModal();
+    } else if (dlg.open) {
+      dlg.close();
+    }
+  }, [activeDrawer]);
 
   const handleLoadDemo = async (count: number) => {
     setLoadingDemo(true);
     setApiError(null);
     try {
       const sample = normalizeSample(await fetchSampleEvent(count));
-      setInput(sample);
+      updateInput(sample);
       setOutput(null);
       setManualStatus(null);
       setIsDemoMode(true);
@@ -145,7 +182,7 @@ export function App() {
 
   const handleCreateEvent = (openGuestsDrawer = true) => {
     const blank = createBlankEvent();
-    setInput(blank);
+    updateInput(blank);
     setOutput(null);
     setManualStatus(null);
     setIsDemoMode(false);
@@ -157,11 +194,16 @@ export function App() {
   };
 
   const handleSolve = async () => {
+    const requestVersion = inputVersionRef.current;
     setSolving(true);
     setApiError(null);
     setManualStatus(null);
     try {
       const res = await solveSeating(input);
+      if (!shouldAcceptSolveResult(requestVersion, inputVersionRef.current)) {
+        setApiError('Event changed while solving; stale solver result was discarded.');
+        return;
+      }
       setOutput(res);
       setActiveDrawer('none');
       if (res.assignments.length > 0) {
@@ -170,14 +212,21 @@ export function App() {
         );
       }
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Solve request failed.');
+      if (shouldAcceptSolveResult(requestVersion, inputVersionRef.current)) {
+        setApiError(err instanceof Error ? err.message : 'Solve request failed.');
+      }
     } finally {
-      setSolving(false);
+      if (shouldAcceptSolveResult(requestVersion, inputVersionRef.current)) {
+        setSolving(false);
+      } else {
+        setSolving(false);
+      }
     }
   };
 
   const handleMoveGuestOrUnit = async (guestId: string, fromTableId: string, toTableId: string) => {
     if (!output || fromTableId === toTableId) return;
+    const requestVersion = inputVersionRef.current;
     const moveRes = buildMovedAssignments(output, input, guestId, fromTableId, toTableId);
     if (!moveRes.ok) {
       setManualStatus({
@@ -194,6 +243,9 @@ export function App() {
     setApiError(null);
     try {
       const validation = await validateManualAssignment(input, moveRes.nextAssignments);
+      if (!shouldAcceptSolveResult(requestVersion, inputVersionRef.current)) {
+        return;
+      }
       setManualStatus(validation);
       if (validation.valid) {
         setOutput({
@@ -210,7 +262,9 @@ export function App() {
         });
       }
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Validation request failed.');
+      if (shouldAcceptSolveResult(requestVersion, inputVersionRef.current)) {
+        setApiError(err instanceof Error ? err.message : 'Validation request failed.');
+      }
     } finally {
       setValidatingMove(false);
     }
@@ -225,7 +279,25 @@ export function App() {
           </div>
         )}
         <EntryScreen
+          savedDraftName={savedDraftName}
           loading={loadingDemo}
+          onResumeDraft={() => {
+            const latest = loadStudioDraft();
+            if (latest) {
+              updateInput(latest.input);
+              setOutput(latest.output);
+              setIsDemoMode(latest.isDemoMode);
+              setDemoLabel(latest.demoLabel);
+              setLocalSavedAt(latest.savedAt);
+              setSelectedTableId(latest.input.tables[0]?.table_id ?? 'T1');
+            }
+            setInStudio(true);
+          }}
+          onDiscardDraft={() => {
+            clearStudioDraft();
+            setSavedDraftName(null);
+            setOutput(null);
+          }}
           onCreateEvent={() => handleCreateEvent(true)}
           onImportCsv={() => handleCreateEvent(true)}
           onExploreDemo={(n) => void handleLoadDemo(n)}
@@ -245,13 +317,20 @@ export function App() {
         solving={solving}
         onToggleDrawer={setActiveDrawer}
         onUpdateEvent={(patch) =>
-          setInput((prev) => ({ ...prev, event: { ...prev.event, ...patch } }))
+          updateInput((prev) => ({ ...prev, event: { ...prev.event, ...patch } }))
         }
         onLoadDemo={(n) => void handleLoadDemo(n)}
         onExitToEntry={() => {
-          clearStudioDraft();
-          setInStudio(false);
+          const saveRes = saveStudioDraft(input, output, isDemoMode, demoLabel);
+          if (saveRes.ok) {
+            setLocalSavedAt(saveRes.savedAt);
+            setSavedDraftName(input.event.name);
+            setStorageError(null);
+          } else {
+            setStorageError(saveRes.error);
+          }
           setActiveDrawer('none');
+          setInStudio(false);
         }}
         onSolve={() => void handleSolve()}
       />
@@ -262,34 +341,55 @@ export function App() {
         </div>
       )}
 
-      {activeDrawer !== 'none' && (
-        <section className="setup-drawer card" aria-label="Setup management drawer">
-          <div className="drawer-bar">
-            <h2>
-              {activeDrawer === 'guests'
-                ? 'Guests & CSV Import'
-                : 'Tables, Constraints & Objective Weights'}
-            </h2>
-            <button
-              type="button"
-              className="btn-secondary btn-sm"
-              onClick={() => setActiveDrawer('none')}
-            >
-              Done &amp; Return to Venue
-            </button>
-          </div>
+      {/* Real Responsive Slide-Over Drawer (Desktop) / Bottom Sheet (Mobile) */}
+      <dialog
+        ref={drawerRef}
+        aria-labelledby="setup-drawer-title"
+        className="slideover-dialog"
+        onClose={() => setActiveDrawer('none')}
+        onPointerDown={(e) => {
+          const dlg = drawerRef.current;
+          if (!dlg) return;
+          const r = dlg.getBoundingClientRect();
+          pointerDownOutsideRef.current =
+            e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+        }}
+        onPointerUp={(e) => {
+          const dlg = drawerRef.current;
+          if (!dlg || !pointerDownOutsideRef.current) return;
+          const r = dlg.getBoundingClientRect();
+          const upOutside =
+            e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+          if (upOutside) setActiveDrawer('none');
+        }}
+      >
+        <div className="drawer-bar">
+          <h2 id="setup-drawer-title">
+            {activeDrawer === 'guests'
+              ? 'Guests & CSV Import'
+              : 'Tables, Constraints & Objective Weights'}
+          </h2>
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            onClick={() => setActiveDrawer('none')}
+          >
+            Done &amp; Return to Venue
+          </button>
+        </div>
 
+        <div className="drawer-scroll-body">
           {activeDrawer === 'guests' && (
             <GuestsPanel
               guests={input.guests}
               tables={input.tables}
               onAddGuest={(g: GuestConfig) => {
-                setInput((prev) => ({ ...prev, guests: [...prev.guests, g] }));
+                updateInput((prev) => ({ ...prev, guests: [...prev.guests, g] }));
                 setOutput(null);
                 setManualStatus(null);
               }}
               onRemoveGuest={(gid) => {
-                setInput((prev) => ({
+                updateInput((prev) => ({
                   ...prev,
                   guests: prev.guests.filter((g) => g.guest_id !== gid),
                   constraints: {
@@ -318,7 +418,7 @@ export function App() {
                 setManualStatus(null);
               }}
               onImportGuests={(imported, replace) => {
-                setInput((prev) => {
+                updateInput((prev) => {
                   if (replace) return { ...prev, guests: imported };
                   const existing = new Set(prev.guests.map((g) => g.guest_id));
                   return {
@@ -338,7 +438,7 @@ export function App() {
               guests={input.guests}
               constraints={input.constraints}
               onAddTable={(t: TableConfig) => {
-                setInput((prev) => ({ ...prev, tables: [...prev.tables, t] }));
+                updateInput((prev) => ({ ...prev, tables: [...prev.tables, t] }));
                 setOutput(null);
                 setManualStatus(null);
               }}
@@ -349,12 +449,12 @@ export function App() {
                   return;
                 }
                 setApiError(null);
-                setInput(res.nextInput);
+                updateInput(res.nextInput);
                 setOutput(null);
                 setManualStatus(null);
               }}
               onToggleTableAccessible={(tid) => {
-                setInput((prev) => ({
+                updateInput((prev) => ({
                   ...prev,
                   tables: prev.tables.map((t) =>
                     t.table_id === tid
@@ -366,7 +466,7 @@ export function App() {
                 setManualStatus(null);
               }}
               onAddPairConstraint={(type, guestA, guestB, weight) => {
-                setInput((prev) => ({
+                updateInput((prev) => ({
                   ...prev,
                   constraints: {
                     ...prev.constraints,
@@ -384,7 +484,7 @@ export function App() {
                 setOutput(null);
               }}
               onRemovePairConstraint={(type, cid) => {
-                setInput((prev) => ({
+                updateInput((prev) => ({
                   ...prev,
                   constraints: {
                     ...prev.constraints,
@@ -394,7 +494,7 @@ export function App() {
                 setOutput(null);
               }}
               onAddZoneConstraint={(kind, guestId, zones: Zone[], relaxable) => {
-                setInput((prev) => ({
+                updateInput((prev) => ({
                   ...prev,
                   constraints: {
                     ...prev.constraints,
@@ -412,7 +512,7 @@ export function App() {
                 setOutput(null);
               }}
               onRemoveZoneConstraint={(kind, cid) => {
-                setInput((prev) => ({
+                updateInput((prev) => ({
                   ...prev,
                   constraints: {
                     ...prev.constraints,
@@ -422,7 +522,7 @@ export function App() {
                 setOutput(null);
               }}
               onUpdateWeights={(patch) => {
-                setInput((prev) => ({
+                updateInput((prev) => ({
                   ...prev,
                   constraints: {
                     ...prev.constraints,
@@ -433,8 +533,8 @@ export function App() {
               }}
             />
           )}
-        </section>
-      )}
+        </div>
+      </dialog>
 
       <main className="studio-workspace">
         <VenueBlueprint
@@ -458,6 +558,7 @@ export function App() {
           manualStatus={manualStatus}
           validatingMove={validatingMove}
           localSavedAt={localSavedAt}
+          storageError={storageError}
           onSelectTable={setSelectedTableId}
           onMoveGuest={(gid, fromT, toT) => void handleMoveGuestOrUnit(gid, fromT, toT)}
         />
