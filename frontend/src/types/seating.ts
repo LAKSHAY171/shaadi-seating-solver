@@ -132,10 +132,19 @@ export interface ShaadiSeatingOutput {
 
 export interface ManualValidationResult {
   valid: boolean;
+  non_relaxable_valid?: boolean;
   error: string | null;
   assigned_guests?: number;
   tables_used?: number;
   hard_violations: number | null;
+  relaxable_hard_violations?: number | null;
   total_soft_penalty: number | null;
   conflicts: ConflictItem[];
+  validation_summary?: string;
+}
+
+export interface ManualEditState {
+  assignments: TableAssignment[];
+  validation: ManualValidationResult;
+  editedAt: string;
 }

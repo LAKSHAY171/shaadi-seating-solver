@@ -8,6 +8,7 @@ import { TablesConstraintsPanel } from './components/TablesConstraintsPanel';
 import { VenueBlueprint } from './components/VenueBlueprint';
 import type {
   GuestConfig,
+  ManualEditState,
   ManualValidationResult,
   ShaadiSeatingInput,
   ShaadiSeatingOutput,
@@ -111,6 +112,9 @@ export function App() {
     initialDraft?.input ?? createBlankEvent(),
   );
   const [output, setOutput] = useState<ShaadiSeatingOutput | null>(initialDraft?.output ?? null);
+  const [manualEdit, setManualEdit] = useState<ManualEditState | null>(
+    initialDraft?.manualEdit ?? null,
+  );
   const [isDemoMode, setIsDemoMode] = useState<boolean>(initialDraft?.isDemoMode ?? false);
   const [demoLabel, setDemoLabel] = useState<string | null>(initialDraft?.demoLabel ?? null);
   const [localSavedAt, setLocalSavedAt] = useState<string | null>(initialDraft?.savedAt ?? null);
@@ -145,7 +149,7 @@ export function App() {
   useEffect(() => {
     if (!inStudio) return;
     const timer = window.setTimeout(() => {
-      const res = saveStudioDraft(input, output, isDemoMode, demoLabel);
+      const res = saveStudioDraft(input, output, isDemoMode, demoLabel, undefined, manualEdit);
       if (res.ok) {
         setLocalSavedAt(res.savedAt);
         setStorageError(null);
@@ -155,7 +159,7 @@ export function App() {
       }
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [inStudio, input, output, isDemoMode, demoLabel]);
+  }, [inStudio, input, output, manualEdit, isDemoMode, demoLabel]);
 
   // Sync native <dialog> slide-over drawer with activeDrawer state
   useEffect(() => {
@@ -177,6 +181,7 @@ export function App() {
       const sample = normalizeSample(await fetchSampleEvent(count));
       updateInput(sample);
       setOutput(null);
+      setManualEdit(null);
       setManualStatus(null);
       setIsDemoMode(true);
       setDemoLabel(`${count} Guests`);
@@ -195,6 +200,7 @@ export function App() {
     const blank = createBlankEvent();
     updateInput(blank);
     setOutput(null);
+    setManualEdit(null);
     setManualStatus(null);
     setDraftNotice(null);
     setIsDemoMode(false);
@@ -218,6 +224,7 @@ export function App() {
         return;
       }
       setOutput(res);
+      setManualEdit(null);
       setActiveDrawer('none');
       if (res.assignments.length > 0) {
         setSelectedTableId((prev) =>
@@ -239,7 +246,10 @@ export function App() {
     const token = opCoordinatorRef.current.begin('validate');
     if (token === null) return;
 
-    const moveRes = buildMovedAssignments(output, input, guestId, fromTableId, toTableId);
+    const currentOutputView: ShaadiSeatingOutput = manualEdit
+      ? { ...output, assignments: manualEdit.assignments }
+      : output;
+    const moveRes = buildMovedAssignments(currentOutputView, input, guestId, fromTableId, toTableId);
     if (!moveRes.ok) {
       opCoordinatorRef.current.finish('validate', token);
       setManualStatus({
@@ -261,17 +271,10 @@ export function App() {
       }
       setManualStatus(validation);
       if (validation.valid) {
-        setOutput({
-          ...output,
+        setManualEdit({
           assignments: moveRes.nextAssignments,
-          conflicts: validation.conflicts,
-          metrics: {
-            ...output.metrics,
-            assigned_guests: validation.assigned_guests ?? output.metrics.assigned_guests,
-            tables_used: validation.tables_used ?? output.metrics.tables_used,
-            hard_violations: validation.hard_violations,
-            total_soft_penalty: validation.total_soft_penalty,
-          },
+          validation,
+          editedAt: new Date().toISOString(),
         });
       }
     } catch (err) {
@@ -302,6 +305,7 @@ export function App() {
             if (latest) {
               updateInput(latest.input);
               setOutput(latest.output);
+              setManualEdit(latest.manualEdit ?? null);
               setIsDemoMode(latest.isDemoMode);
               setDemoLabel(latest.demoLabel);
               setLocalSavedAt(latest.savedAt);
@@ -316,6 +320,7 @@ export function App() {
             if (res.ok) {
               setSavedDraftInfo(null);
               setOutput(null);
+              setManualEdit(null);
               setLocalSavedAt(null);
               setStorageError(null);
               setDraftNotice('Browser-local draft discarded.');
@@ -337,6 +342,7 @@ export function App() {
       <StudioTopBar
         input={input}
         output={output}
+        isManuallyEdited={manualEdit !== null}
         isDemoMode={isDemoMode}
         demoLabel={demoLabel}
         activeDrawer={activeDrawer}
@@ -354,7 +360,7 @@ export function App() {
           void handleLoadDemo(n);
         }}
         onExitToEntry={() => {
-          const saveRes = saveStudioDraft(input, output, isDemoMode, demoLabel);
+          const saveRes = saveStudioDraft(input, output, isDemoMode, demoLabel, undefined, manualEdit);
           if (saveRes.ok) {
             setLocalSavedAt(saveRes.savedAt);
             setSavedDraftInfo({ name: input.event.name, isDemoMode });
@@ -448,6 +454,7 @@ export function App() {
               onAddGuest={(g: GuestConfig) => {
                 updateInput((prev) => ({ ...prev, guests: [...prev.guests, g] }));
                 setOutput(null);
+                setManualEdit(null);
                 setManualStatus(null);
               }}
               onRemoveGuest={(gid) => {
@@ -477,6 +484,7 @@ export function App() {
                   },
                 }));
                 setOutput(null);
+                setManualEdit(null);
                 setManualStatus(null);
               }}
               onImportGuests={(imported, replace) => {
@@ -489,6 +497,7 @@ export function App() {
                   };
                 });
                 setOutput(null);
+                setManualEdit(null);
                 setManualStatus(null);
               }}
             />
@@ -502,6 +511,7 @@ export function App() {
               onAddTable={(t: TableConfig) => {
                 updateInput((prev) => ({ ...prev, tables: [...prev.tables, t] }));
                 setOutput(null);
+                setManualEdit(null);
                 setManualStatus(null);
               }}
               onRemoveTable={(tid) => {
@@ -513,6 +523,7 @@ export function App() {
                 setApiError(null);
                 updateInput(res.nextInput);
                 setOutput(null);
+                setManualEdit(null);
                 setManualStatus(null);
               }}
               onToggleTableAccessible={(tid) => {
@@ -525,6 +536,7 @@ export function App() {
                   ),
                 }));
                 setOutput(null);
+                setManualEdit(null);
                 setManualStatus(null);
               }}
               onAddPairConstraint={(type, guestA, guestB, weight) => {
@@ -544,6 +556,7 @@ export function App() {
                   },
                 }));
                 setOutput(null);
+                setManualEdit(null);
               }}
               onRemovePairConstraint={(type, cid) => {
                 updateInput((prev) => ({
@@ -554,6 +567,7 @@ export function App() {
                   },
                 }));
                 setOutput(null);
+                setManualEdit(null);
               }}
               onAddZoneConstraint={(kind, guestId, zones: Zone[], relaxable) => {
                 updateInput((prev) => ({
@@ -572,6 +586,7 @@ export function App() {
                   },
                 }));
                 setOutput(null);
+                setManualEdit(null);
               }}
               onRemoveZoneConstraint={(kind, cid) => {
                 updateInput((prev) => ({
@@ -582,6 +597,7 @@ export function App() {
                   },
                 }));
                 setOutput(null);
+                setManualEdit(null);
               }}
               onUpdateWeights={(patch) => {
                 updateInput((prev) => ({
@@ -592,6 +608,7 @@ export function App() {
                   },
                 }));
                 setOutput(null);
+                setManualEdit(null);
               }}
             />
           )}
@@ -602,8 +619,8 @@ export function App() {
         <VenueBlueprint
           tables={input.tables}
           guests={input.guests}
-          assignments={output?.assignments ?? null}
-          conflicts={output?.conflicts ?? []}
+          assignments={manualEdit?.assignments ?? output?.assignments ?? null}
+          conflicts={manualEdit?.validation.conflicts ?? output?.conflicts ?? []}
           selectedTableId={selectedTableId}
           lens={lens}
           solving={solving}
@@ -616,6 +633,7 @@ export function App() {
           guests={input.guests}
           mustTogether={input.constraints.must_together}
           output={output}
+          manualEdit={manualEdit}
           selectedTableId={selectedTableId}
           manualStatus={manualStatus}
           validatingMove={validatingMove || solving}

@@ -5,6 +5,7 @@ export type StudioDrawer = 'none' | 'guests' | 'tables';
 interface StudioTopBarProps {
   input: ShaadiSeatingInput;
   output: ShaadiSeatingOutput | null;
+  isManuallyEdited?: boolean;
   isDemoMode: boolean;
   demoLabel: string | null;
   activeDrawer: StudioDrawer;
@@ -20,6 +21,7 @@ interface StudioTopBarProps {
 export function StudioTopBar({
   input,
   output,
+  isManuallyEdited = false,
   isDemoMode,
   demoLabel,
   activeDrawer,
@@ -48,10 +50,19 @@ export function StudioTopBar({
               Demo Mode{demoLabel ? `: ${demoLabel}` : ''}
             </span>
           )}
-          {output && (
-            <span className={`status-pill status-${output.status.toLowerCase()}`}>
-              {output.status}
+          {isManuallyEdited ? (
+            <span
+              className="status-pill status-feasible"
+              title="Manually edited after solving; not solver-optimal"
+            >
+              Manually Edited · Not Solver-Optimal
             </span>
+          ) : (
+            output && (
+              <span className={`status-pill status-${output.status.toLowerCase()}`}>
+                {output.status}
+              </span>
+            )
           )}
         </div>
 
