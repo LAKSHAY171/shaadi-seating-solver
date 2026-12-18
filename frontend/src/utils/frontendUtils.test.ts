@@ -7,6 +7,7 @@ import { buildMovedAssignments, createAsyncOperationCoordinator, shouldAcceptSol
 import {
   clearStudioDraft,
   DRAFT_SCHEMA_VERSION,
+  isCanonicalSolverInput,
   parseStudioDraft,
   saveStudioDraft,
   shouldConfirmEntryDraftReplacement,
@@ -350,7 +351,104 @@ test('parseStudioDraft rejects corrupted JSON, wrong version, and incomplete dra
       suggested_relaxation: null,
     }],
   };
-  assert.ok(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: makeSampleInput(), output: validInfeasible })));
+  assert.ok(
+    parseStudioDraft(
+      JSON.stringify({
+        version: DRAFT_SCHEMA_VERSION,
+        savedAt: '2026-12-18T12:00:00Z',
+        input: makeSampleInput(),
+        output: validInfeasible,
+        isDemoMode: false,
+        demoLabel: null,
+      }),
+    ),
+  );
+});
+
+test('parseStudioDraft enforces additionalProperties:false, strict envelope, assignment integrity, and 0-guest draft distinction', () => {
+  const wrap = (
+    input: ShaadiSeatingInput,
+    output: ShaadiSeatingOutput | null = makeOutput(['G1', 'G2'], ['G3']),
+    overrides: Record<string, unknown> = {},
+  ) =>
+    JSON.stringify({
+      version: DRAFT_SCHEMA_VERSION,
+      savedAt: '2026-12-18T12:00:00Z',
+      input,
+      output,
+      isDemoMode: false,
+      demoLabel: null,
+      ...overrides,
+    });
+
+  // 1. Unknown properties rejected (envelope, input, event, table, guest, constraints, output, assignment)
+  assert.equal(parseStudioDraft(wrap(makeSampleInput(), null, { extraField: 1 })), null);
+
+  const extraInput = { ...makeSampleInput(), extra: true };
+  assert.equal(parseStudioDraft(wrap(extraInput as unknown as ShaadiSeatingInput, null)), null);
+
+  const extraTable = makeSampleInput();
+  (extraTable.tables[0] as unknown as Record<string, unknown>).shape = 'round';
+  assert.equal(parseStudioDraft(wrap(extraTable, null)), null);
+
+  const extraOut = { ...makeOutput(['G1', 'G2'], ['G3']), debug: 'x' };
+  assert.equal(parseStudioDraft(wrap(makeSampleInput(), extraOut as unknown as ShaadiSeatingOutput)), null);
+
+  const extraAssign = makeOutput(['G1', 'G2'], ['G3']);
+  (extraAssign.assignments[0] as unknown as Record<string, unknown>).notes = 'vip';
+  assert.equal(parseStudioDraft(wrap(makeSampleInput(), extraAssign)), null);
+
+  // 2. Strict envelope: isDemoMode boolean, demoLabel string|null, savedAt valid timestamp
+  assert.equal(parseStudioDraft(wrap(makeSampleInput(), null, { isDemoMode: 'false' })), null);
+  assert.equal(parseStudioDraft(wrap(makeSampleInput(), null, { demoLabel: 42 })), null);
+  assert.equal(parseStudioDraft(wrap(makeSampleInput(), null, { savedAt: 'not-a-timestamp' })), null);
+
+  // 3. Output assignment integrity
+  // Missing table in assignments
+  const missingTblOut = makeOutput(['G1', 'G2'], ['G3']);
+  missingTblOut.assignments.pop();
+  assert.equal(parseStudioDraft(wrap(makeSampleInput(), missingTblOut)), null);
+
+  // Duplicate guest across assignments
+  const dupGuestOut = makeOutput(['G1', 'G2'], ['G2', 'G3']);
+  assert.equal(parseStudioDraft(wrap(makeSampleInput(), dupGuestOut)), null);
+
+  // Missing guest (only 2 of 3 guests assigned)
+  const missingGuestOut = makeOutput(['G1'], ['G3']);
+  assert.equal(parseStudioDraft(wrap(makeSampleInput(), missingGuestOut)), null);
+
+  // seats_used mismatch vs seats_required sum
+  const badSeatsSum = makeOutput(['G1', 'G2'], ['G3']);
+  badSeatsSum.assignments[0].seats_used = 1;
+  assert.equal(parseStudioDraft(wrap(makeSampleInput(), badSeatsSum)), null);
+
+  // seats_used exceeds table capacity
+  const seatOverCapInput = makeSampleInput();
+  seatOverCapInput.tables[0].capacity = 2;
+  seatOverCapInput.guests[0].seats_required = 2;
+  seatOverCapInput.guests[1].seats_required = 2;
+  const seatOverCapOut = makeOutput(['G1', 'G2'], ['G3']);
+  seatOverCapOut.assignments[0].capacity = 2;
+  seatOverCapOut.assignments[0].seats_used = 4;
+  assert.equal(parseStudioDraft(wrap(seatOverCapInput, seatOverCapOut)), null);
+
+  // Table metadata mismatch (table_name / zone / capacity vs input.tables)
+  const badMetaOut = makeOutput(['G1', 'G2'], ['G3']);
+  badMetaOut.assignments[0].zone = 'stage_front';
+  assert.equal(parseStudioDraft(wrap(makeSampleInput(), badMetaOut)), null);
+
+  // Metrics mismatch vs actual assignment
+  const badMetricsOut = makeOutput(['G1', 'G2'], ['G3']);
+  badMetricsOut.metrics.tables_used = 1;
+  assert.equal(parseStudioDraft(wrap(makeSampleInput(), badMetricsOut)), null);
+
+  // 4. 0-guest unsolved draft accepted, but distinguished from canonical solver input
+  const zeroGuestInput = makeSampleInput();
+  zeroGuestInput.guests = [];
+  const parsedZero = parseStudioDraft(wrap(zeroGuestInput, null));
+  assert.ok(parsedZero);
+  assert.equal(isCanonicalSolverInput(parsedZero.input), false);
+  assert.equal(isCanonicalSolverInput(makeSampleInput()), true);
 });
 
 test('draft replacement guards protect saved real-event drafts from demo launches and switches', () => {
