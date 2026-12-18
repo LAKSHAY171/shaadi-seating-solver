@@ -181,7 +181,7 @@ export function SeatingPlanView({
                       <h3>{label}</h3>
                       <span>{subtitle}</span>
                     </div>
-                    <div className="round-tables-row">
+                    <div className={`round-tables-row ${output.assignments.length > 16 ? 'dense' : ''}`}>
                       {zoneTables.map((tbl) => {
                         const cfg = tableConfigMap.get(tbl.table_id);
                         const isSelected = selectedAssignment?.table_id === tbl.table_id;
@@ -200,7 +200,9 @@ export function SeatingPlanView({
                             <strong className="rt-cap">
                               {tbl.seats_used}/{tbl.capacity}
                             </strong>
-                            <span className="rt-name">{tbl.table_name}</span>
+                            <span className="rt-name" title={tbl.table_name}>
+                              {tbl.table_name}
+                            </span>
                             {cfg?.wheelchair_accessible && (
                               <span className="rt-acc-badge" title="Step-Free / Wheelchair Accessible">
                                 ♿ Step-Free

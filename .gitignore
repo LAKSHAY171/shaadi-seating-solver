@@ -28,6 +28,7 @@ htmlcov/
 # Node / Frontend
 node_modules/
 frontend/dist/
+frontend/.vite/
 *.tsbuildinfo
 
 # AWS / SAM

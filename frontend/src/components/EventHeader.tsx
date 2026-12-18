@@ -20,13 +20,13 @@ export function EventHeader({
   return (
     <header className="app-header">
       <div className="brand-row">
-        <div>
-          <p className="eyebrow">WeMakeDevs AWS Winter Hacks 2026</p>
+        <div className="brand-title">
+          <span className="eyebrow">AWS Winter Hacks 2026</span>
           <h1>Shaadi Seating Solver</h1>
         </div>
         <div className="preset-actions">
-          <button type="button" className="btn-secondary" onClick={onCreateNewEvent}>
-            + New Blank Event
+          <button type="button" className="btn-secondary btn-sm" onClick={onCreateNewEvent}>
+            + New Event
           </button>
           <span className="preset-label">Presets:</span>
           {[10, 50, 100, 400].map((n) => (
@@ -44,7 +44,7 @@ export function EventHeader({
       </div>
 
       <div className="event-bar">
-        <div className="field-inline">
+        <div className="field-inline field-event-name">
           <label htmlFor="event-name">Wedding Event Name</label>
           <input
             id="event-name"
@@ -57,7 +57,7 @@ export function EventHeader({
         </div>
 
         <div className="field-inline field-compact">
-          <label htmlFor="max-solve-seconds">Solve Budget (s)</label>
+          <label htmlFor="max-solve-seconds">Budget (s)</label>
           <input
             id="max-solve-seconds"
             name="max_solve_seconds"
@@ -81,7 +81,7 @@ export function EventHeader({
             checked={input.event.allow_relaxation ?? true}
             onChange={(e) => onUpdateEvent({ allow_relaxation: e.target.checked })}
           />
-          <label htmlFor="allow-relaxation">Allow smart relaxation on conflicts</label>
+          <label htmlFor="allow-relaxation">Smart relaxation</label>
         </div>
 
         <button
@@ -90,7 +90,7 @@ export function EventHeader({
           onClick={onSolve}
           disabled={solving || input.guests.length === 0 || input.tables.length === 0}
         >
-          {solving ? 'Optimizing Seating…' : 'Generate Seating Plan'}
+          {solving ? 'Optimizing…' : 'Generate Seating Plan'}
         </button>
       </div>
     </header>
