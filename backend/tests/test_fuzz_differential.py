@@ -161,11 +161,46 @@ def independent_evaluate(payload: dict[str, Any], result: dict[str, Any]) -> Non
             soft += w
 
     assert result["metrics"]["total_soft_penalty"] == soft
-    if not result["relaxation_applied"]:
-        if status == "OPTIMAL":
-            assert result["objective"] == soft
-        else:
-            assert result["objective"] >= soft
+
+    # Independent Big-M calculation for relaxed objective verification
+    unit_of_guest = {m: root for root, members in units_by_root.items() for m in members}
+    num_tables = len(tables)
+    fam_units_all: dict[str, set[str]] = {}
+    diet_units_all: dict[str, set[str]] = {}
+    for root, members in units_by_root.items():
+        for m in members:
+            fam_units_all.setdefault(guests[m]["family_group"], set()).add(root)
+            diet_units_all.setdefault(guests[m].get("dietary") or "veg", set()).add(root)
+
+    b_fam = w_fam * sum(min(len(u), num_tables) - 1 for u in fam_units_all.values() if len(u) >= 2)
+    b_vip = w_vip * 2 * sum(1 for g in guests.values() if g.get("vip", False))
+    b_eld = w_eld * 2 * sum(1 for g in guests.values() if g.get("age_group", "adult") == "elder")
+    b_diet = w_diet * num_tables * (len(diet_units_all) - 1) if (w_diet > 0 and len(diet_units_all) >= 2) else 0
+
+    def _dedup_weight(raw_list: list[dict[str, Any]], default_w: int, is_avoid: bool) -> int:
+        grouped: dict[tuple[str, str], int] = {}
+        const_w = 0
+        for c in raw_list:
+            ua, ub = unit_of_guest[c["guest_a"]], unit_of_guest[c["guest_b"]]
+            w = c.get("weight", default_w)
+            if ua == ub:
+                if is_avoid and w > 0:
+                    const_w += w
+                continue
+            key = (min(ua, ub), max(ua, ub))
+            grouped[key] = grouped.get(key, 0) + w
+        return sum(grouped.values()) + const_w
+
+    b_keep = _dedup_weight(constraints.get("keep_together", []), w_keep_def, is_avoid=False)
+    b_avoid = _dedup_weight(constraints.get("avoid_together", []), w_avoid_def, is_avoid=True)
+    b_zone = sum(c.get("weight", w_zone_def) for c in constraints.get("soft_zone_preferences", []))
+    big_m = 1 + b_fam + b_vip + b_eld + b_diet + b_keep + b_avoid + b_zone
+
+    expected_obj = soft + (big_m * hv if result["relaxation_applied"] else 0)
+    if status == "OPTIMAL":
+        assert result["objective"] == expected_obj
+    else:
+        assert result["objective"] >= expected_obj
 
 
 def generate_fuzz_case(seed: int) -> dict[str, Any]:
@@ -187,6 +222,22 @@ def test_fuzz_differential_regression_subset(seed: int) -> None:
     payload = generate_fuzz_case(seed)
     res = solve(payload)
     independent_evaluate(payload, res)
+
+
+def test_fuzz_known_feasible_and_known_infeasible() -> None:
+    # Known-feasible instance (including relaxed-feasible clique)
+    feasible_payload = generate_wedding(20, seed=7, max_solve_seconds=5.0, num_workers=1, allow_relaxation=True)
+    feasible_res = solve(feasible_payload)
+    assert feasible_res["status"] in ("OPTIMAL", "FEASIBLE")
+    independent_evaluate(feasible_payload, feasible_res)
+
+    # Known-infeasible instance (separation clique > |T| with allow_relaxation=False)
+    infeasible_payload = generate_wedding(
+        18, seed=11, max_solve_seconds=5.0, num_workers=1, allow_relaxation=False, force_strict_infeasible=True
+    )
+    infeasible_res = solve(infeasible_payload)
+    assert infeasible_res["status"] == "INFEASIBLE"
+    independent_evaluate(infeasible_payload, infeasible_res)
 
 
 def main() -> None:

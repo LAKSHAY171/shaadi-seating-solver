@@ -59,6 +59,10 @@ def solve(
     strict_budget_fraction: float = 0.85,
 ) -> dict[str, Any]:
     """Solve the wedding seating problem according to docs/CONSTRAINT_SPEC.md."""
+    if not (0.0 < strict_budget_fraction <= 1.0):
+        raise ValueError(
+            f"strict_budget_fraction must be in (0.0, 1.0], got {strict_budget_fraction!r}."
+        )
     start_time = time.perf_counter()
 
     data, schema_conflicts = validate_and_normalize(wedding_input)

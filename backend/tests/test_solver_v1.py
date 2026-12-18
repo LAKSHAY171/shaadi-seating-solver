@@ -538,3 +538,9 @@ def test_server_side_worker_override_and_synthetic_generator(monkeypatch):
     res_env = solve(load_ref())
     assert_valid_output_schema(res_env)
     assert res_env["status"] == "OPTIMAL"
+
+
+@pytest.mark.parametrize("bad_frac", [0.0, -0.1, 1.01, 2.0])
+def test_invalid_strict_budget_fraction_raises(bad_frac: float):
+    with pytest.raises(ValueError, match="strict_budget_fraction"):
+        solve(load_ref(), strict_budget_fraction=bad_frac)
