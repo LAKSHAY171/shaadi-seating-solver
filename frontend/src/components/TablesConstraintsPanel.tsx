@@ -221,6 +221,8 @@ export function TablesConstraintsPanel({
                     <button
                       type="button"
                       className="btn-link-danger"
+                      disabled={tables.length <= 1}
+                      title={tables.length <= 1 ? 'Cannot delete the last remaining table' : undefined}
                       onClick={() => onRemoveTable(t.table_id)}
                     >
                       Remove

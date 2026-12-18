@@ -17,12 +17,19 @@ G3,Rohan Sharma,Sharma,bride,adult,false,false,1,veg,P_SHARMA,
 G4,Meera Kapoor,Kapoor,groom,adult,false,false,1,jain,,
 G5,Vikram Kapoor,Kapoor,groom,adult,false,false,1,non_veg,,`;
 
-/** RFC-4180 CSV parser supporting quoted fields, embedded commas, and escaped "" quotes. */
-function parseCsvRows(text: string): string[][] {
+interface RawCsvResult {
+  rows: string[][];
+  errors: string[];
+}
+
+/** Strict RFC-4180 CSV parser rejecting unterminated quotes and malformed quote placement. */
+function parseCsvRows(text: string): RawCsvResult {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
   let inQuotes = false;
+  let justClosedQuote = false;
+  let rowNum = 1;
 
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
@@ -33,11 +40,42 @@ function parseCsvRows(text: string): string[][] {
           i++;
         } else {
           inQuotes = false;
+          justClosedQuote = true;
         }
       } else {
+        if (ch === '\n') rowNum++;
         field += ch;
       }
+    } else if (justClosedQuote) {
+      if (ch === ',') {
+        row.push(field.trim());
+        field = '';
+        justClosedQuote = false;
+      } else if (ch === '\r' || ch === '\n') {
+        if (ch === '\r' && text[i + 1] === '\n') i++;
+        row.push(field.trim());
+        if (row.some((cell) => cell.length > 0)) rows.push(row);
+        row = [];
+        field = '';
+        justClosedQuote = false;
+        rowNum++;
+      } else if (ch === ' ' || ch === '\t') {
+        // Allow trailing whitespace after closing quote before delimiter
+        continue;
+      } else {
+        return {
+          rows: [],
+          errors: [`Row ${rowNum}: unexpected character '${ch}' after closing quote.`],
+        };
+      }
     } else if (ch === '"') {
+      if (field.trim().length > 0) {
+        return {
+          rows: [],
+          errors: [`Row ${rowNum}: unexpected quote inside unquoted field.`],
+        };
+      }
+      field = '';
       inQuotes = true;
     } else if (ch === ',') {
       row.push(field.trim());
@@ -45,20 +83,27 @@ function parseCsvRows(text: string): string[][] {
     } else if (ch === '\r' || ch === '\n') {
       if (ch === '\r' && text[i + 1] === '\n') i++;
       row.push(field.trim());
-      if (row.some((cell) => cell.length > 0)) {
-        rows.push(row);
-      }
+      if (row.some((cell) => cell.length > 0)) rows.push(row);
       row = [];
       field = '';
+      rowNum++;
     } else {
       field += ch;
     }
   }
+
+  if (inQuotes) {
+    return {
+      rows: [],
+      errors: [`Row ${rowNum}: unterminated quoted field.`],
+    };
+  }
+
   row.push(field.trim());
   if (row.some((cell) => cell.length > 0)) {
     rows.push(row);
   }
-  return rows;
+  return { rows, errors: [] };
 }
 
 function parseBoolStrict(raw: string | undefined): boolean | null {
@@ -67,8 +112,14 @@ function parseBoolStrict(raw: string | undefined): boolean | null {
   return v === 'true' || v === '1' || v === 'yes';
 }
 
-export function parseGuestsCsv(csvText: string): CsvParseResult {
-  const rows = parseCsvRows(csvText);
+export function parseGuestsCsv(
+  csvText: string,
+  existingGuestIds?: Set<string>,
+): CsvParseResult {
+  const { rows, errors: syntaxErrors } = parseCsvRows(csvText);
+  if (syntaxErrors.length > 0) {
+    return { guests: [], errors: syntaxErrors };
+  }
   if (rows.length < 2) {
     return { guests: [], errors: ['CSV must include a header row and at least one guest row.'] };
   }
@@ -103,6 +154,10 @@ export function parseGuestsCsv(csvText: string): CsvParseResult {
     }
     if (seenIds.has(gid)) {
       errors.push(`Row ${rowNum}: duplicate guest_id '${gid}' in CSV.`);
+      continue;
+    }
+    if (existingGuestIds && existingGuestIds.has(gid)) {
+      errors.push(`Row ${rowNum}: guest_id '${gid}' already exists in the current guest list.`);
       continue;
     }
     seenIds.add(gid);
@@ -158,5 +213,8 @@ export function parseGuestsCsv(csvText: string): CsvParseResult {
     });
   }
 
-  return { guests, errors };
+  if (errors.length > 0) {
+    return { guests: [], errors };
+  }
+  return { guests, errors: [] };
 }

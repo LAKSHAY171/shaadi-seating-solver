@@ -4,14 +4,14 @@ import { EventHeader } from './components/EventHeader';
 import { GuestsPanel } from './components/GuestsPanel';
 import { SeatingPlanView } from './components/SeatingPlanView';
 import { TablesConstraintsPanel } from './components/TablesConstraintsPanel';
-import { computeMergedUnits } from './utils/units';
+import { removeTableFromInput } from './utils/eventMutations';
+import { buildMovedAssignments } from './utils/seatingEdits';
 import type {
   GuestConfig,
   ManualValidationResult,
   ShaadiSeatingInput,
   ShaadiSeatingOutput,
   SoftWeights,
-  TableAssignment,
   TableConfig,
   Zone,
 } from './types/seating';
@@ -122,41 +122,27 @@ export function App() {
 
   const handleMoveGuestOrUnit = async (guestId: string, fromTableId: string, toTableId: string) => {
     if (!output || fromTableId === toTableId) return;
-    const unitMap = computeMergedUnits(input.guests, input.constraints.must_together);
-    const unitInfo = unitMap.get(guestId);
-    const moveIds = new Set(unitInfo ? unitInfo.guestIds : [guestId]);
-
-    const seatsById = new Map(input.guests.map((g) => [g.guest_id, g.seats_required ?? 1]));
-    const movedGuests = [...moveIds];
-    const movedSeats = movedGuests.reduce((s, id) => s + (seatsById.get(id) ?? 1), 0);
-
-    const nextAssignments: TableAssignment[] = output.assignments.map((tbl) => {
-      if (tbl.table_id === fromTableId) {
-        return {
-          ...tbl,
-          guest_ids: tbl.guest_ids.filter((id) => !moveIds.has(id)),
-          seats_used: Math.max(0, tbl.seats_used - movedSeats),
-        };
-      }
-      if (tbl.table_id === toTableId) {
-        return {
-          ...tbl,
-          guest_ids: [...tbl.guest_ids, ...movedGuests.filter((id) => !tbl.guest_ids.includes(id))],
-          seats_used: tbl.seats_used + movedSeats,
-        };
-      }
-      return tbl;
-    });
+    const moveRes = buildMovedAssignments(output, input, guestId, fromTableId, toTableId);
+    if (!moveRes.ok) {
+      setManualStatus({
+        valid: false,
+        error: moveRes.error,
+        hard_violations: null,
+        total_soft_penalty: null,
+        conflicts: [],
+      });
+      return;
+    }
 
     setValidatingMove(true);
     setApiError(null);
     try {
-      const validation = await validateManualAssignment(input, nextAssignments);
+      const validation = await validateManualAssignment(input, moveRes.nextAssignments);
       setManualStatus(validation);
       if (validation.valid) {
         setOutput({
           ...output,
-          assignments: nextAssignments,
+          assignments: moveRes.nextAssignments,
           conflicts: validation.conflicts,
           metrics: {
             ...output.metrics,
@@ -279,28 +265,32 @@ export function App() {
             tables={input.tables}
             guests={input.guests}
             constraints={input.constraints}
-            onAddTable={(t: TableConfig) =>
-              setInput((prev) => ({ ...prev, tables: [...prev.tables, t] }))
-            }
-            onRemoveTable={(tid) => {
-              setInput((prev) => ({
-                ...prev,
-                tables: prev.tables.filter((t) => t.table_id !== tid),
-                guests: prev.guests.map((g) =>
-                  g.pinned_table_id === tid ? { ...g, pinned_table_id: null } : g,
-                ),
-              }));
+            onAddTable={(t: TableConfig) => {
+              setInput((prev) => ({ ...prev, tables: [...prev.tables, t] }));
               setOutput(null);
               setManualStatus(null);
             }}
-            onToggleTableAccessible={(tid) =>
+            onRemoveTable={(tid) => {
+              const res = removeTableFromInput(input, tid);
+              if (!res.ok) {
+                setApiError(res.error);
+                return;
+              }
+              setApiError(null);
+              setInput(res.nextInput);
+              setOutput(null);
+              setManualStatus(null);
+            }}
+            onToggleTableAccessible={(tid) => {
               setInput((prev) => ({
                 ...prev,
                 tables: prev.tables.map((t) =>
                   t.table_id === tid ? { ...t, wheelchair_accessible: !t.wheelchair_accessible } : t,
                 ),
-              }))
-            }
+              }));
+              setOutput(null);
+              setManualStatus(null);
+            }}
             onAddPairConstraint={(type, guestA, guestB, weight) =>
               setInput((prev) => ({
                 ...prev,

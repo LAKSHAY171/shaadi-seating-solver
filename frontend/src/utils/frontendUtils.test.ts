@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { parseGuestsCsv } from './csvImport.ts';
+import { removeTableFromInput } from './eventMutations.ts';
+import { buildMovedAssignments } from './seatingEdits.ts';
+import type { ShaadiSeatingInput, ShaadiSeatingOutput } from '../types/seating.ts';
+
+function makeSampleInput(): ShaadiSeatingInput {
+  return {
+    schema_version: '1.0.0',
+    event: { event_id: 'e1', name: 'Test', max_solve_seconds: 15, random_seed: 42, num_workers: 1, allow_relaxation: true },
+    tables: [
+      { table_id: 'T1', name: 'Table 1', capacity: 4, zone: 'main_hall', wheelchair_accessible: true },
+      { table_id: 'T2', name: 'Table 2', capacity: 4, zone: 'quiet_corner', wheelchair_accessible: false },
+    ],
+    guests: [
+      { guest_id: 'G1', name: 'G1', family_group: 'FA', side: 'bride', party_id: 'P1', pinned_table_id: 'T1' },
+      { guest_id: 'G2', name: 'G2', family_group: 'FA', side: 'bride', party_id: 'P1', pinned_table_id: 'T1' },
+      { guest_id: 'G3', name: 'G3', family_group: 'FB', side: 'groom', party_id: null, pinned_table_id: 'T2' },
+    ],
+    constraints: {
+      must_together: [],
+      must_separate: [],
+      keep_together: [],
+      avoid_together: [],
+      hard_zone_preferences: [],
+      soft_zone_preferences: [],
+      soft_weights: {
+        family_cohesion: 10, vip_stage_proximity: 8, elder_preference: 6, dietary_grouping: 3,
+        keep_together_default: 8, avoid_together_default: 12, soft_zone_preference_default: 5, table_balance: 0,
+      },
+    },
+  };
+}
+
+function makeOutput(t1Guests: string[], t2Guests: string[]): ShaadiSeatingOutput {
+  return {
+    schema_version: '1.0.0',
+    event_id: 'e1',
+    status: 'OPTIMAL',
+    relaxation_applied: false,
+    solve_time_ms: 5,
+    objective: 0,
+    best_bound: 0,
+    metrics: {
+      total_guests: 3, assigned_guests: 3, tables_used: 2,
+      hard_violations: 0, total_soft_penalty: 0,
+      baseline_hard_violations: 0, baseline_total_soft_penalty: 0,
+    },
+    assignments: [
+      { table_id: 'T1', table_name: 'Table 1', zone: 'main_hall', capacity: 4, seats_used: t1Guests.length, guest_ids: t1Guests },
+      { table_id: 'T2', table_name: 'Table 2', zone: 'quiet_corner', capacity: 4, seats_used: t2Guests.length, guest_ids: t2Guests },
+    ],
+    conflicts: [],
+    warnings: [],
+  };
+}
+
+test('buildMovedAssignments moves complete merged unit and rejects split/missing/unknown tables', () => {
+  const input = makeSampleInput();
+  const validOut = makeOutput(['G1', 'G2'], ['G3']);
+
+  const okRes = buildMovedAssignments(validOut, input, 'G1', 'T1', 'T2');
+  assert.equal(okRes.ok, true);
+  if (okRes.ok) {
+    assert.deepEqual(okRes.nextAssignments[0].guest_ids, []);
+    assert.deepEqual(okRes.nextAssignments[1].guest_ids, ['G3', 'G1', 'G2']);
+  }
+
+  // Split source unit: G1 at T1, G2 at T2 -> rejected locally
+  const splitOut = makeOutput(['G1'], ['G2', 'G3']);
+  const splitRes = buildMovedAssignments(splitOut, input, 'G1', 'T1', 'T2');
+  assert.equal(splitRes.ok, false);
+  if (!splitRes.ok) assert.match(splitRes.error, /G2/);
+
+  // Incomplete/missing unit member -> rejected locally
+  const missingOut = makeOutput(['G1'], ['G3']);
+  const missingRes = buildMovedAssignments(missingOut, input, 'G1', 'T1', 'T2');
+  assert.equal(missingRes.ok, false);
+
+  // Unknown destination table -> rejected locally
+  const badDst = buildMovedAssignments(validOut, input, 'G1', 'T1', 'T99');
+  assert.equal(badDst.ok, false);
+});
+
+test('parseGuestsCsv handles quotes and rejects unterminated/malformed quotes, duplicates, and collisions', () => {
+  const goodCsv = 'guest_id,name,family_group,side\nG10,"Sharma, ""Dadaji""",FA,bride';
+  const good = parseGuestsCsv(goodCsv);
+  assert.equal(good.errors.length, 0);
+  assert.equal(good.guests[0].name, 'Sharma, "Dadaji"');
+
+  // Unterminated quote
+  const unterm = parseGuestsCsv('guest_id,name,family_group,side\nG10,"Sharma,FA,bride');
+  assert.equal(unterm.guests.length, 0);
+  assert.match(unterm.errors[0], /unterminated/i);
+
+  // Malformed quote inside unquoted field
+  const midQuote = parseGuestsCsv('guest_id,name,family_group,side\nG10,Sha"rma,FA,bride');
+  assert.equal(midQuote.guests.length, 0);
+  assert.match(midQuote.errors[0], /unexpected quote/i);
+
+  // Malformed character after closing quote
+  const afterQuote = parseGuestsCsv('guest_id,name,family_group,side\nG10,"Sharma"x,FA,bride');
+  assert.equal(afterQuote.guests.length, 0);
+  assert.match(afterQuote.errors[0], /after closing quote/i);
+
+  // Duplicate ID within CSV -> no partial import
+  const dupCsv = 'guest_id,name,family_group,side\nG10,A,FA,bride\nG10,B,FA,bride';
+  const dup = parseGuestsCsv(dupCsv);
+  assert.equal(dup.guests.length, 0);
+  assert.match(dup.errors[0], /duplicate guest_id 'G10'/i);
+
+  // Collision with existing guest list during append import -> no partial import
+  const collide = parseGuestsCsv('guest_id,name,family_group,side\nG11,New,FA,bride\nG1,Existing,FA,bride', new Set(['G1']));
+  assert.equal(collide.guests.length, 0);
+  assert.match(collide.errors[0], /already exists in the current guest list/i);
+});
+
+test('removeTableFromInput blocks last-table deletion and clears pins on removed table', () => {
+  const input = makeSampleInput();
+  const res1 = removeTableFromInput(input, 'T1');
+  assert.equal(res1.ok, true);
+  if (res1.ok) {
+    assert.equal(res1.nextInput.tables.length, 1);
+    assert.equal(res1.nextInput.guests[0].pinned_table_id, null);
+    assert.equal(res1.nextInput.guests[1].pinned_table_id, null);
+    assert.equal(res1.nextInput.guests[2].pinned_table_id, 'T2');
+
+    // Attempt deleting last remaining table -> blocked
+    const resLast = removeTableFromInput(res1.nextInput, 'T2');
+    assert.equal(resLast.ok, false);
+    if (!resLast.ok) assert.match(resLast.error, /last remaining table/i);
+  }
+});

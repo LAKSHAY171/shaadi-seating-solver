@@ -90,7 +90,8 @@ export function GuestsPanel({
   };
 
   const handleImportConfirm = () => {
-    const result = parseGuestsCsv(csvText);
+    const existingIds = replaceExisting ? undefined : new Set(guests.map((g) => g.guest_id));
+    const result = parseGuestsCsv(csvText, existingIds);
     if (result.errors.length > 0) {
       setCsvErrors(result.errors);
       return;
