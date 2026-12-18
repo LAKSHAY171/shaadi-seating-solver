@@ -5,18 +5,18 @@
 - **Backend:** Python 3.11 (FastAPI locally / AWS Lambda via AWS SAM)
 - **Solver:** Google OR-Tools `9.15.6755` CP-SAT (`backend/solver/`), kept strictly independent of AWS-specific code behind `solve(wedding_input) -> SeatingResult` so it is 100% testable locally before deployment.
 - **Storage:** Amazon S3 (uploaded CSVs/exports) + Amazon DynamoDB (events, constraints, solutions)
-- **API:** Amazon API Gateway (HTTP API, 25s max synchronous solve budget)
+- **API:** Amazon API Gateway (HTTP API)
 
 ## Canonical Data Contracts
 - Input contract: `schemas/seating_input.schema.json`
 - Output contract: `schemas/seating_output.schema.json`
 
 ## Solver Execution & Validation Pipeline
-1. **Preflight Validation:** Runs structural and capacity checks (duplicate IDs, unknown references, empty `party_id`, merged-unit contradictions, pin conflicts, oversized units, capacity/accessibility shortfalls, 2,000 soft-pair / 5,000 total-pair caps, and `maximum_objective < 2**62` overflow check). Structural errors return `INVALID_INPUT`; impossible capacity/accessibility shortfalls return `INFEASIBLE`; unavoidable soft penalties populate `warnings[]`.
+1. **Preflight Validation:** Runs structural and capacity checks (`SCHEMA_VIOLATION`, `DUPLICATE_ID`, `UNKNOWN_REFERENCE`, `INVALID_PARTY`, `UNIT_CONTRADICTION`, `PIN_CONTRADICTION`, `SELF_PAIR`, `PAIR_LIMIT_EXCEEDED`, `OBJECTIVE_OVERFLOW`, `OVERSIZED_UNIT`, `CAPACITY_SHORTFALL`, `ACCESSIBILITY_SHORTFALL`, and cheap `SEPARATION_CONFLICT`). Structural errors return `INVALID_INPUT`; non-relaxable shortfalls return `INFEASIBLE`. If `SEPARATION_CONFLICT` proves strict infeasibility and `allow_relaxation=true` with $|C_{\text{relaxable}}| > 0$, skip the strict solve and proceed directly to relaxation. Unavoidable soft penalties populate `warnings[]`.
 2. **Greedy Baseline:** Computes a fast greedy arrangement used both as a benchmark (`baseline_hard_violations`, `baseline_total_soft_penalty`) and as a potential CP-SAT solver hint.
-3. **Primary CP-SAT Solve (60% of remaining time budget when `allow_relaxation=true`, 100% when `false`):** Runs CP-SAT (`num_workers=1` default for tests; production API configures `num_workers` explicitly) within `event.max_solve_seconds` (wall-clock budget for complete `solve()` minus reserved overhead).
-4. **Infeasibility Relaxation (40% of remaining time budget, only when `allow_relaxation=true` and strict returns `INFEASIBLE`):** Relaxes per-`constraint_id` `must_separate` and `hard_zone_preferences` (`relaxable=true`) using the complete big-$M$ upper bound. Sets `relaxation_applied: true` and reports relaxed constraint IDs in `conflicts[]` (`RELAXED_CONSTRAINT`). `UNKNOWN` never triggers relaxation; if the relaxed phase proves `INFEASIBLE`, returns `INFEASIBLE`; if it times out, returns `UNKNOWN` with `relaxation_applied: false` and explains both outcomes in `conflicts[]` (`STRICT_INFEASIBLE_RELAX_TIMEOUT`).
-5. **Independent Validator:** Recomputes `hard_violations` and `total_soft_penalty` directly from `assignments[]` (excluding big-$M$), while preserving top-level `objective` and `best_bound` (both `null` when no assignment/bound exists).
+3. **Time Budget & Primary CP-SAT Solve:** Reserve overhead (e.g., provisional `0.5s`, to be calibrated against the 400-guest benchmark) from `event.max_solve_seconds`. With `allow_relaxation=false`, strict solving gets 100% of the remaining solver budget; with `allow_relaxation=true`, strict solving gets up to 60% of the remaining solver budget.
+4. **Infeasibility Relaxation:** Skipped if `allow_relaxation=false`, `|C_relaxable| == 0`, or strict returns `UNKNOWN` (`SOLVER_TIMEOUT`). When triggered after strict `INFEASIBLE` (or preflight `SEPARATION_CONFLICT`), relaxed solving receives **all remaining solver time** (including unused strict budget). Sets `relaxation_applied: true` and reports `RELAXED_CONSTRAINT` in `conflicts[]`. If relaxed solving proves `INFEASIBLE`, returns `INFEASIBLE` (`RELAXED_INFEASIBLE`); if it times out, returns `UNKNOWN` (`STRICT_INFEASIBLE_RELAX_TIMEOUT`, `relaxation_applied: false`).
+5. **Independent Validator:** Recomputes `hard_violations` and `total_soft_penalty` directly from `assignments[]` (excluding big-$M$), ensuring `objective == total_soft_penalty` (unrelaxed) or `objective == total_soft_penalty + M * hard_violations` (relaxed). Every table is listed in `assignments[]`, including empty tables with `seats_used: 0`.
 
 ## Benchmarking & Performance Plan
 - Benchmark datasets: **30, 50, 100, 200, and 400 guests**.

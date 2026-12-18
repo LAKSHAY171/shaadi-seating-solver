@@ -9,7 +9,7 @@
 - `cp_model.MODEL_INVALID` (`1`) → Internal solver/model error (not `INVALID_INPUT`; handled via internal error path and logging—see Section 6)
 
 **Verified `CpSolver.parameters` Attributes:**
-- `max_time_in_seconds`: Wall-clock budget for the **complete `solve()` function** (capped at `25` seconds for synchronous MVP API). Reserve explicit overhead (e.g., `0.5s`) for preflight, model building, and independent validation so solver time is `max(0.5, max_solve_seconds - overhead)`, split 60%/40% when relaxation runs.
+- `max_time_in_seconds`: Wall-clock budget for the **complete `solve()` function** (capped at `25` seconds for the synchronous MVP API). Reserve explicit overhead (e.g., an illustrative `0.5s`, provisional and to be calibrated against the 400-guest benchmark) for preflight, model building, and independent validation so solver budget is `max(0.5, max_solve_seconds - overhead)`.
 - `num_workers`: Default `1` is **test-oriented** for determinism; the production API must explicitly configure `num_workers` based on available compute resources.
 - `random_seed`
 
@@ -49,7 +49,13 @@
 ## 3. Soft Objectives & Starting Weights
 
 All soft penalties are **non-negative integer terms**. The solver minimizes their sum.
-`metrics.total_soft_penalty` (and `metrics.baseline_total_soft_penalty`) is the **integer sum of all soft-constraint penalties independently recomputed by the validator** from the final assignment, **excluding** any big-$M$ relaxation penalty. Top-level `objective` preserves the raw CP-SAT objective (which includes big-$M$ terms if relaxation was applied), and `best_bound` records the solver's best objective bound (both `null` when no solution/bound exists).
+The CP-SAT objective must include **every** soft penalty, including constant penalties that do not require decision variables (such as an `avoid_together` pair inside the same merged unit).
+`metrics.total_soft_penalty` (and `metrics.baseline_total_soft_penalty`) is the **integer sum of all soft-constraint penalties independently recomputed by the validator** from the final assignment, **excluding** any big-$M$ relaxation penalty. Top-level `objective` preserves the raw CP-SAT objective, and `best_bound` records the solver's best objective bound (both `null` when no solution/bound exists).
+
+**Objective-to-Metric Equalities (Required Test Assertions):**
+- When `relaxation_applied == false`: `objective == total_soft_penalty`
+- When `relaxation_applied == true`: `objective == total_soft_penalty + M * hard_violations`
+*(where `hard_violations` is independently recomputed from the final assignment and counts violated relaxable hard constraint IDs).*
 
 ### Configurable Starting Weights (Initial Product Assumptions)
 
@@ -94,7 +100,7 @@ Missing `guest.dietary` must be interpreted as `"veg"` identically in the solver
 For each diet $d \in \{\text{veg}, \text{jain}, \text{non\_veg}, \text{vegan}\}$, let $U_d \subseteq U$ be units with at least one member of diet $d$, and $D_{\text{present}} = \{d : |U_d| \ge 1\}$.
 - **Skip auxiliary variables** when $|D_{\text{present}}| \le 1$ or $w_{\text{diet}} = 0$ (penalty is identically `0`).
 - When $|D_{\text{present}}| \ge 2$ and $w_{\text{diet}} > 0$, for each table $t \in T$:
-  - Table occupancy binary variable: $\text{occ}[t] \in \{0, 1\}$ with $\text{occ}[t] \le \sum_{u \in U} x[u, t]$ (and $\text{occ}[t] \ge x[u, t]$ or driven by minimization).
+  - Table occupancy binary variable: $\text{occ}[t] \in \{0, 1\}$ with $\text{occ}[t] \le \sum_{u \in U} x[u, t]$ (do **not** add a redundant lower-bound constraint; the negative $-w_{\text{diet}} \cdot \text{occ}[t]$ term in the minimized objective drives $\text{occ}[t] = 1$ for every occupied table and forces $\text{occ}[t] = 0$ for empty tables).
   - Diet presence binary variable: $\text{used}[d, t] \in \{0, 1\}$ with $\text{used}[d, t] \ge x[u, t] \quad \forall u \in U_d$.
 - Penalty:
   $$P_{\text{diet}} = w_{\text{diet}} \cdot \sum_{t \in T} \left( \sum_{d \in D_{\text{present}}} \text{used}[d, t] - \text{occ}[t] \right)$$
@@ -130,12 +136,15 @@ Disabled (`0`) by default in MVP so it does not conflict with family cohesion.
 ## 4. Relaxation & Big-$M$ Derivation
 
 Relaxation is controlled by `event.allow_relaxation` (boolean, default `true`):
-- When `allow_relaxation == false`: run **only** the strict solve; if strict returns `INFEASIBLE`, return `INFEASIBLE` immediately (`relaxation_applied = false`).
-- When `allow_relaxation == true`: trigger relaxation **only** after strict solve returns `INFEASIBLE` (never on `UNKNOWN`).
-- **Time budget split:** 60% strict phase / 40% relaxed phase (tunable starting policy, not a proven optimum).
+- When `allow_relaxation == false`: strict solving receives **100%** of the remaining solver budget; if strict returns `INFEASIBLE`, return `INFEASIBLE` immediately (`relaxation_applied = false`).
+- When `allow_relaxation == true`:
+  - If $|C_{\text{relaxable}}| = 0$, **skip** the relaxed phase and return strict `INFEASIBLE` with the appropriate conflict category (`STRICT_INFEASIBLE` or preflight category).
+  - Otherwise, strict solving gets up to **60%** of the solver budget. If strict proves `INFEASIBLE`, relaxed solving receives **all remaining solver time** (so if strict finishes early, relaxed solving can receive more than 40%).
+  - If preflight proves strict infeasibility via a relaxable separation conflict (`SEPARATION_CONFLICT`), skip the strict solve and proceed **directly** to the relaxed model using 100% of the available solver budget.
+  - Relaxation is never triggered on `UNKNOWN` (`SOLVER_TIMEOUT`).
 - **Relaxed-phase outcomes:**
-  - If strict solving proves `INFEASIBLE` and relaxed solving **proves `INFEASIBLE`** (e.g., all remaining conflicts involve non-relaxable constraints), return `status = "INFEASIBLE"`, `relaxation_applied = false`, `assignments = []`, `objective = null`, `best_bound = null`, and explain in `conflicts[]`.
-  - If strict solving proves `INFEASIBLE` and relaxed solving **times out (`UNKNOWN`)**, return `status = "UNKNOWN"`, `relaxation_applied = false`, `objective = null`, `best_bound = null`, and explain both outcomes (strict solve proved infeasible; relaxed solve timed out) in `conflicts[]`.
+  - If strict solving proves `INFEASIBLE` and relaxed solving **proves `INFEASIBLE`**, return `status = "INFEASIBLE"`, `relaxation_applied = false`, `assignments = []`, `objective = null`, `best_bound = null`, and report `RELAXED_INFEASIBLE` in `conflicts[]`.
+  - If strict solving proves `INFEASIBLE` and relaxed solving **times out (`UNKNOWN`)**, return `status = "UNKNOWN"`, `relaxation_applied = false`, `objective = null`, `best_bound = null`, and report `STRICT_INFEASIBLE_RELAX_TIMEOUT` in `conflicts[]` explaining both outcomes.
 - **Relaxable hard constraints (per `constraint_id`, NOT deduplicated at merged-unit level):**
   Create one binary violation variable $r_c \in \{0, 1\}$ for every individual `constraint_id` in:
   - `must_separate` (always relaxable): $x[u(a), t] + x[u(b), t] \le 1 + r_c \quad \forall t \in T$
@@ -172,10 +181,10 @@ An independent validator recomputes all hard/soft violations from the final `ass
 
 ## 5. Preflight Validation Checks
 
-1. Duplicate `guest_id` / `table_id` and malformed fields → `INVALID_INPUT`
-2. Unknown `guest_id` / `table_id` references → `INVALID_INPUT`
-3. Duplicate `constraint_id` across **all** constraint arrays → `INVALID_INPUT`
-4. Empty `party_id` (`""`) or invalid party data (`null` allowed) → `INVALID_INPUT`
+1. Schema/malformed-field validation failure → `INVALID_INPUT` (`SCHEMA_VIOLATION`); duplicate `guest_id` / `table_id` → `INVALID_INPUT` (`DUPLICATE_ID`)
+2. Unknown `guest_id` / `table_id` references → `INVALID_INPUT` (`UNKNOWN_REFERENCE`)
+3. Duplicate `constraint_id` across **all** constraint arrays → `INVALID_INPUT` (`DUPLICATE_ID`)
+4. Empty `party_id` (`""`) or invalid party data (`null` allowed) → `INVALID_INPUT` (`INVALID_PARTY`)
 5. Transitive merging of `party_id` and `must_together` into solver units $U$
 6. Merged unit $\text{seats}(u) > \max_{t \in T} \text{capacity}(t)$ → `INFEASIBLE` (preflight, `OVERSIZED_UNIT`)
 7. Merged unit with `wheelchair_required` having $\text{seats}(u) > \max_{t \in T_{\text{acc}}} \text{capacity}(t)$ (where $\max$ accessible capacity is defined as `0` if there are no accessible tables) → `INFEASIBLE` (preflight, `ACCESSIBILITY_SHORTFALL`)
@@ -188,28 +197,34 @@ An independent validator recomputes all hard/soft violations from the final `ass
    - Pinned units collectively exceeding a table's capacity → `INFEASIBLE` (preflight)
 10. Total seat demand exceeding total table capacity → `INFEASIBLE` (preflight)
 11. Step-free seat demand exceeding total accessible table capacity → `INFEASIBLE` (preflight, `ACCESSIBILITY_SHORTFALL`). *(Note: passing this check does not guarantee feasibility; packing constraints can still cause strict `INFEASIBLE`.)*
-12. Cheap separation-conflict checks only (e.g., $|T| < 2$ with any `must_separate`, or simple degree/triangle check where mutually separated units exceed $|T|$) → `INFEASIBLE` (preflight). *Do not attempt exhaustive maximum-clique computation; let CP-SAT handle general cases.*
-13. Self-pairs (`guest_a == guest_b`) and duplicate/reversed pairs (soft pairs deduplicated at merged-unit level; in-unit soft pairs treated as constants; relaxable `must_separate` constraints are NOT deduplicated).
+12. Cheap separation-conflict checks only (e.g., $|T| < 2$ with any `must_separate`, or simple degree/triangle check where mutually separated units exceed $|T|$) → proves strict infeasibility (`SEPARATION_CONFLICT`):
+    - If `allow_relaxation == false` or $|C_{\text{relaxable}}| = 0$: return `INFEASIBLE` immediately with `SEPARATION_CONFLICT`.
+    - If `allow_relaxation == true` and $|C_{\text{relaxable}}| > 0$: **do not** return `INFEASIBLE` in preflight; skip the strict solve and proceed directly to the relaxed model (returning `OPTIMAL`/`FEASIBLE` if resolved, `INFEASIBLE` with `RELAXED_INFEASIBLE` if relaxed proves infeasible, or `UNKNOWN` with `STRICT_INFEASIBLE_RELAX_TIMEOUT` if relaxed times out).
+    - *Do not attempt exhaustive maximum-clique computation; let CP-SAT handle general cases.*
+13. Self-pairs (`guest_a == guest_b`) in **any** constraint type → `INVALID_INPUT` (`SELF_PAIR`). Duplicate/reversed soft pairs are deduplicated at merged-unit level (in-unit soft pairs treated as constants; relaxable `must_separate` constraints are NOT deduplicated).
 14. Unavoidable soft penalties (e.g., `keep_together` + `must_separate` on same pair → `KEEP_SEPARATE_CONFLICT`, `avoid_together` inside one merged unit → `AVOID_IN_UNIT`, VIP demand exceeding `stage_front` capacity → `VIP_OVER_STAGE_CAPACITY`, or general unavoidable penalty → `UNAVOIDABLE_SOFT_PENALTY`) → emitted in `warnings[]` (`code`, `message`, `constraint_ids`, `guest_ids`).
 15. Pair-count limits (never silently truncate):
     - Explicit soft pairs (`keep_together` + `avoid_together`) $> 2{,}000$ → `INVALID_INPUT`
     - Total pair constraints (`must_together` + `must_separate` + `keep_together` + `avoid_together`) $> 5{,}000$ → `INVALID_INPUT`
-16. Overflow safety assertion: `maximum_objective < 2**62` → `INVALID_INPUT` if violated.
+16. Overflow safety assertion: `maximum_objective < 2**62` → `INVALID_INPUT` (`OBJECTIVE_OVERFLOW`) if violated.
 
 ---
 
 ## 6. Solver Status & Output-Field Semantics
 
 - **Public statuses:** `OPTIMAL | FEASIBLE | INFEASIBLE | UNKNOWN | INVALID_INPUT`.
-- **`UNKNOWN`:** No valid assignment was produced within the time limit. Strict infeasibility may or may not have been proven. Consult `conflicts[]` to understand which phase completed and what was established.
+- **`UNKNOWN`:** No valid assignment was produced within the time limit. Strict infeasibility may or may not have been proven. Consult `conflicts[]` to understand which phase completed and what was established (`SOLVER_TIMEOUT` vs `STRICT_INFEASIBLE_RELAX_TIMEOUT`).
 - **`OPTIMAL` with `relaxation_applied: true`:** Optimal for the **relaxed** objective only.
 - **`MODEL_INVALID` (`1`):** Internal solver/model bug (logged internally and raised/returned as an internal 500 error, never masked as `INVALID_INPUT`).
-
+- **Table & Guest Metrics:**
+  - For no-assignment statuses (`INFEASIBLE`, `UNKNOWN`, `INVALID_INPUT`), `assigned_guests = 0` and `tables_used = 0`. `total_guests = 0` if the input payload could not be parsed; otherwise retain the known guest count.
+  - `OPTIMAL` and `FEASIBLE` responses must list **every** table in `assignments[]`, including empty tables with `seats_used: 0` and `guest_ids: []`.
 - **`hard_violations` & `baseline_hard_violations`:** Number of violated hard constraint IDs independently recomputed from the final assignment (`0` for strict assignment; actual violated hard constraint count for relaxed assignment; independently recomputed count for baseline; `null` when no corresponding assignment exists).
 - **`conflicts[]` categories & `severity`:**
-  - Allowed `category` enum: `DUPLICATE_ID`, `UNKNOWN_REFERENCE`, `INVALID_PARTY`, `UNIT_CONTRADICTION`, `PIN_CONTRADICTION`, `PAIR_LIMIT_EXCEEDED`, `CAPACITY_SHORTFALL`, `ACCESSIBILITY_SHORTFALL`, `OVERSIZED_UNIT`, `SEPARATION_CONFLICT`, `RELAXED_CONSTRAINT`, `STRICT_INFEASIBLE_RELAX_TIMEOUT`.
-  - `INVALID_INPUT` errors are reported in `conflicts[]` with `severity: "hard"`.
-  - `severity: "hard"` is used for `INVALID_INPUT` errors, preflight `INFEASIBLE` failures, relaxed hard constraints (`RELAXED_CONSTRAINT`), and relaxed-phase timeouts (`STRICT_INFEASIBLE_RELAX_TIMEOUT`).
+  - Allowed `category` enum (18 values):
+    - Preflight structural (`INVALID_INPUT` / `severity: "hard"`): `SCHEMA_VIOLATION`, `DUPLICATE_ID`, `UNKNOWN_REFERENCE`, `INVALID_PARTY`, `UNIT_CONTRADICTION`, `PIN_CONTRADICTION`, `PAIR_LIMIT_EXCEEDED`, `SELF_PAIR`, `OBJECTIVE_OVERFLOW`.
+    - Preflight infeasibility (`INFEASIBLE` / `severity: "hard"`): `CAPACITY_SHORTFALL`, `ACCESSIBILITY_SHORTFALL`, `OVERSIZED_UNIT`, `SEPARATION_CONFLICT`.
+    - Solver outcomes (`severity: "hard"`): `STRICT_INFEASIBLE`, `RELAXED_INFEASIBLE`, `SOLVER_TIMEOUT`, `STRICT_INFEASIBLE_RELAX_TIMEOUT`, `RELAXED_CONSTRAINT`.
   - `severity: "soft"` is reserved exclusively for optional informational reporting of violated soft constraints in a feasible/optimal assignment (preflight unavoidable-soft-penalty notices go in `warnings[]`).
 - **`warnings[]` codes:** `UNAVOIDABLE_SOFT_PENALTY`, `VIP_OVER_STAGE_CAPACITY`, `KEEP_SEPARATE_CONFLICT`, `AVOID_IN_UNIT`.
 

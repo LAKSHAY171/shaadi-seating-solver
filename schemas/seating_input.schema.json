@@ -93,6 +93,7 @@
       "properties": {
         "must_together": {
           "type": "array",
+          "maxItems": 5000,
           "description": "Hard constraint (non-relaxable; merged into solver units): both guests must share a table.",
           "items": {
             "type": "object",
@@ -108,6 +109,7 @@
         },
         "must_separate": {
           "type": "array",
+          "maxItems": 5000,
           "description": "Hard constraint (relaxable on strict INFEASIBLE): both guests must sit at different tables.",
           "items": {
             "type": "object",
@@ -123,6 +125,7 @@
         },
         "keep_together": {
           "type": "array",
+          "maxItems": 5000,
           "description": "Soft preference: penalizes assigning guest_a and guest_b to different tables.",
           "items": {
             "type": "object",
@@ -139,6 +142,7 @@
         },
         "avoid_together": {
           "type": "array",
+          "maxItems": 5000,
           "description": "Soft preference: penalizes assigning guest_a and guest_b to the same table.",
           "items": {
             "type": "object",
@@ -155,6 +159,7 @@
         },
         "hard_zone_preferences": {
           "type": "array",
+          "maxItems": 5000,
           "description": "Hard constraint (relaxable on strict INFEASIBLE when relaxable=true): guest must sit in one of preferred_zones.",
           "items": {
             "type": "object",
@@ -175,6 +180,7 @@
         },
         "soft_zone_preferences": {
           "type": "array",
+          "maxItems": 5000,
           "description": "Soft preference: penalizes assigning guest outside preferred_zones.",
           "items": {
             "type": "object",

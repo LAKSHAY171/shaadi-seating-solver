@@ -130,7 +130,13 @@
               "OVERSIZED_UNIT",
               "SEPARATION_CONFLICT",
               "RELAXED_CONSTRAINT",
-              "STRICT_INFEASIBLE_RELAX_TIMEOUT"
+              "STRICT_INFEASIBLE",
+              "RELAXED_INFEASIBLE",
+              "SOLVER_TIMEOUT",
+              "STRICT_INFEASIBLE_RELAX_TIMEOUT",
+              "SCHEMA_VIOLATION",
+              "OBJECTIVE_OVERFLOW",
+              "SELF_PAIR"
             ]
           },
           "description": { "type": "string" },
@@ -170,5 +176,61 @@
         }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": { "enum": ["INFEASIBLE", "UNKNOWN", "INVALID_INPUT"] }
+        }
+      },
+      "then": {
+        "properties": {
+          "relaxation_applied": { "const": false },
+          "assignments": { "maxItems": 0 },
+          "objective": { "type": "null" },
+          "best_bound": { "type": "null" },
+          "metrics": {
+            "properties": {
+              "hard_violations": { "type": "null" },
+              "total_soft_penalty": { "type": "null" },
+              "assigned_guests": { "const": 0 },
+              "tables_used": { "const": 0 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": { "enum": ["OPTIMAL", "FEASIBLE"] }
+        }
+      },
+      "then": {
+        "properties": {
+          "assignments": { "minItems": 1 },
+          "objective": { "type": "integer" },
+          "metrics": {
+            "properties": {
+              "hard_violations": { "type": "integer" },
+              "total_soft_penalty": { "type": "integer" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": { "const": "INVALID_INPUT" }
+        }
+      },
+      "then": {
+        "properties": {
+          "conflicts": { "minItems": 1 }
+        }
+      }
+    }
+  ]
 }
