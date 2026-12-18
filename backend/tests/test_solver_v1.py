@@ -449,3 +449,49 @@ def test_best_bound_clamped_non_negative(monkeypatch):
     assert_valid_output_schema(res)
     assert res["status"] == "OPTIMAL"
     assert res["best_bound"] == 0.0
+
+
+def test_schema_guardrails_boundaries():
+    from backend.solver.input_validation import get_input_validator
+
+    in_val = get_input_validator()
+
+    # Boundary: 50 tables, 400 guests, num_workers=16 -> valid
+    base = load_ref()
+    base["event"]["num_workers"] = 16
+    base["tables"] = [
+        {"table_id": f"T{i}", "name": f"T{i}", "capacity": 10, "zone": "main_hall", "wheelchair_accessible": True}
+        for i in range(1, 51)
+    ]
+    base["guests"] = [
+        {"guest_id": f"G{i}", "name": f"G{i}", "family_group": f"F{i % 40}", "side": "bride"}
+        for i in range(1, 401)
+    ]
+    base["constraints"] = {}
+    assert list(in_val.iter_errors(base)) == []
+
+    # Over-limit guests (401) -> INVALID_INPUT / SCHEMA_VIOLATION
+    over_guests = copy.deepcopy(base)
+    over_guests["guests"].append({"guest_id": "G401", "name": "G401", "family_group": "F1", "side": "bride"})
+    res_g = solve(over_guests)
+    assert_valid_output_schema(res_g)
+    assert res_g["status"] == "INVALID_INPUT"
+    assert any(c["category"] == "SCHEMA_VIOLATION" for c in res_g["conflicts"])
+
+    # Over-limit tables (51) -> INVALID_INPUT / SCHEMA_VIOLATION
+    over_tables = copy.deepcopy(base)
+    over_tables["tables"].append(
+        {"table_id": "T51", "name": "T51", "capacity": 10, "zone": "main_hall", "wheelchair_accessible": True}
+    )
+    res_t = solve(over_tables)
+    assert_valid_output_schema(res_t)
+    assert res_t["status"] == "INVALID_INPUT"
+    assert any(c["category"] == "SCHEMA_VIOLATION" for c in res_t["conflicts"])
+
+    # Over-limit num_workers (17) -> INVALID_INPUT / SCHEMA_VIOLATION
+    over_workers = copy.deepcopy(base)
+    over_workers["event"]["num_workers"] = 17
+    res_w = solve(over_workers)
+    assert_valid_output_schema(res_w)
+    assert res_w["status"] == "INVALID_INPUT"
+    assert any(c["category"] == "SCHEMA_VIOLATION" for c in res_w["conflicts"])
