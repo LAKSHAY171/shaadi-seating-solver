@@ -4,6 +4,7 @@ import { EventHeader } from './components/EventHeader';
 import { GuestsPanel } from './components/GuestsPanel';
 import { SeatingPlanView } from './components/SeatingPlanView';
 import { TablesConstraintsPanel } from './components/TablesConstraintsPanel';
+import { computeMergedUnits } from './utils/units';
 import type {
   GuestConfig,
   ManualValidationResult,
@@ -119,24 +120,29 @@ export function App() {
     }
   };
 
-  const handleMoveGuest = async (guestId: string, fromTableId: string, toTableId: string) => {
+  const handleMoveGuestOrUnit = async (guestId: string, fromTableId: string, toTableId: string) => {
     if (!output || fromTableId === toTableId) return;
-    const guest = input.guests.find((g) => g.guest_id === guestId);
-    const seats = guest?.seats_required ?? 1;
+    const unitMap = computeMergedUnits(input.guests, input.constraints.must_together);
+    const unitInfo = unitMap.get(guestId);
+    const moveIds = new Set(unitInfo ? unitInfo.guestIds : [guestId]);
+
+    const seatsById = new Map(input.guests.map((g) => [g.guest_id, g.seats_required ?? 1]));
+    const movedGuests = [...moveIds];
+    const movedSeats = movedGuests.reduce((s, id) => s + (seatsById.get(id) ?? 1), 0);
 
     const nextAssignments: TableAssignment[] = output.assignments.map((tbl) => {
       if (tbl.table_id === fromTableId) {
         return {
           ...tbl,
-          guest_ids: tbl.guest_ids.filter((id) => id !== guestId),
-          seats_used: Math.max(0, tbl.seats_used - seats),
+          guest_ids: tbl.guest_ids.filter((id) => !moveIds.has(id)),
+          seats_used: Math.max(0, tbl.seats_used - movedSeats),
         };
       }
       if (tbl.table_id === toTableId) {
         return {
           ...tbl,
-          guest_ids: [...tbl.guest_ids, guestId],
-          seats_used: tbl.seats_used + seats,
+          guest_ids: [...tbl.guest_ids, ...movedGuests.filter((id) => !tbl.guest_ids.includes(id))],
+          seats_used: tbl.seats_used + movedSeats,
         };
       }
       return tbl;
@@ -148,7 +154,18 @@ export function App() {
       const validation = await validateManualAssignment(input, nextAssignments);
       setManualStatus(validation);
       if (validation.valid) {
-        setOutput({ ...output, assignments: nextAssignments });
+        setOutput({
+          ...output,
+          assignments: nextAssignments,
+          conflicts: validation.conflicts,
+          metrics: {
+            ...output.metrics,
+            assigned_guests: validation.assigned_guests ?? output.metrics.assigned_guests,
+            tables_used: validation.tables_used ?? output.metrics.tables_used,
+            hard_violations: validation.hard_violations,
+            total_soft_penalty: validation.total_soft_penalty,
+          },
+        });
       }
     } catch (err) {
       setApiError(err instanceof Error ? err.message : 'Validation request failed.');
@@ -217,12 +234,35 @@ export function App() {
             onAddGuest={(g: GuestConfig) =>
               setInput((prev) => ({ ...prev, guests: [...prev.guests, g] }))
             }
-            onRemoveGuest={(gid) =>
+            onRemoveGuest={(gid) => {
               setInput((prev) => ({
                 ...prev,
                 guests: prev.guests.filter((g) => g.guest_id !== gid),
-              }))
-            }
+                constraints: {
+                  ...prev.constraints,
+                  must_together: prev.constraints.must_together.filter(
+                    (c) => c.guest_a !== gid && c.guest_b !== gid,
+                  ),
+                  must_separate: prev.constraints.must_separate.filter(
+                    (c) => c.guest_a !== gid && c.guest_b !== gid,
+                  ),
+                  keep_together: prev.constraints.keep_together.filter(
+                    (c) => c.guest_a !== gid && c.guest_b !== gid,
+                  ),
+                  avoid_together: prev.constraints.avoid_together.filter(
+                    (c) => c.guest_a !== gid && c.guest_b !== gid,
+                  ),
+                  hard_zone_preferences: prev.constraints.hard_zone_preferences.filter(
+                    (c) => c.guest_id !== gid,
+                  ),
+                  soft_zone_preferences: prev.constraints.soft_zone_preferences.filter(
+                    (c) => c.guest_id !== gid,
+                  ),
+                },
+              }));
+              setOutput(null);
+              setManualStatus(null);
+            }}
             onImportGuests={(imported, replace) =>
               setInput((prev) => {
                 if (replace) return { ...prev, guests: imported };
@@ -242,12 +282,17 @@ export function App() {
             onAddTable={(t: TableConfig) =>
               setInput((prev) => ({ ...prev, tables: [...prev.tables, t] }))
             }
-            onRemoveTable={(tid) =>
+            onRemoveTable={(tid) => {
               setInput((prev) => ({
                 ...prev,
                 tables: prev.tables.filter((t) => t.table_id !== tid),
-              }))
-            }
+                guests: prev.guests.map((g) =>
+                  g.pinned_table_id === tid ? { ...g, pinned_table_id: null } : g,
+                ),
+              }));
+              setOutput(null);
+              setManualStatus(null);
+            }}
             onToggleTableAccessible={(tid) =>
               setInput((prev) => ({
                 ...prev,
@@ -324,9 +369,11 @@ export function App() {
           <SeatingPlanView
             output={output}
             guests={input.guests}
+            tables={input.tables}
+            mustTogether={input.constraints.must_together}
             manualStatus={manualStatus}
             validatingMove={validatingMove}
-            onMoveGuest={(gid, fromT, toT) => void handleMoveGuest(gid, fromT, toT)}
+            onMoveGuest={(gid, fromT, toT) => void handleMoveGuestOrUnit(gid, fromT, toT)}
           />
         )}
       </main>

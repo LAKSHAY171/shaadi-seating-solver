@@ -1,31 +1,50 @@
+import { useEffect, useState } from 'react';
 import type {
   GuestConfig,
   ManualValidationResult,
+  PairConstraint,
   ShaadiSeatingOutput,
+  TableConfig,
+  Zone,
 } from '../types/seating';
+import { computeMergedUnits } from '../utils/units';
 
 interface SeatingPlanViewProps {
   output: ShaadiSeatingOutput | null;
   guests: GuestConfig[];
+  tables: TableConfig[];
+  mustTogether: PairConstraint[];
   manualStatus: ManualValidationResult | null;
   validatingMove: boolean;
   onMoveGuest: (guestId: string, fromTableId: string, toTableId: string) => void;
 }
 
-const ZONE_LABELS: Record<string, string> = {
-  stage_front: 'Stage Front',
-  main_hall: 'Main Hall',
-  quiet_corner: 'Quiet Corner',
-  exit_near: 'Exit Near',
-};
+const ZONE_ORDER: { zone: Zone; label: string; subtitle: string }[] = [
+  { zone: 'stage_front', label: 'Stage Front', subtitle: 'Closest to Mandap & VIP Seating' },
+  { zone: 'main_hall', label: 'Main Hall', subtitle: 'Central Reception Floor' },
+  { zone: 'quiet_corner', label: 'Quiet Corner', subtitle: 'Calm Seating for Elders & Families' },
+  { zone: 'exit_near', label: 'Exit Near', subtitle: 'Easy Access & Entryway' },
+];
 
 export function SeatingPlanView({
   output,
   guests,
+  tables,
+  mustTogether,
   manualStatus,
   validatingMove,
   onMoveGuest,
 }: SeatingPlanViewProps) {
+  const [selectedTableId, setSelectedTableId] = useState<string>('');
+
+  useEffect(() => {
+    if (output && output.assignments.length > 0) {
+      if (!selectedTableId || !output.assignments.some((a) => a.table_id === selectedTableId)) {
+        setSelectedTableId(output.assignments[0].table_id);
+      }
+    }
+  }, [output, selectedTableId]);
+
   if (!output) {
     return (
       <section className="card empty-plan">
@@ -39,15 +58,11 @@ export function SeatingPlanView({
   }
 
   const guestMap = new Map(guests.map((g) => [g.guest_id, g]));
-  const activeConflicts = manualStatus?.valid ? manualStatus.conflicts : output.conflicts;
-  const displayHardViolations =
-    manualStatus?.valid && manualStatus.hard_violations !== null
-      ? manualStatus.hard_violations
-      : output.metrics.hard_violations;
-  const displaySoftPenalty =
-    manualStatus?.valid && manualStatus.total_soft_penalty !== null
-      ? manualStatus.total_soft_penalty
-      : output.metrics.total_soft_penalty;
+  const tableConfigMap = new Map(tables.map((t) => [t.table_id, t]));
+  const unitMap = computeMergedUnits(guests, mustTogether);
+
+  const selectedAssignment =
+    output.assignments.find((a) => a.table_id === selectedTableId) ?? output.assignments[0] ?? null;
 
   return (
     <div className="seating-view">
@@ -64,7 +79,7 @@ export function SeatingPlanView({
 
         <div className="kpi-card">
           <span className="kpi-label">Soft Penalty</span>
-          <strong>{displaySoftPenalty ?? '—'}</strong>
+          <strong>{output.metrics.total_soft_penalty ?? '—'}</strong>
           <span className="kpi-sub">
             Baseline: {output.metrics.baseline_total_soft_penalty ?? 'N/A'}
           </span>
@@ -72,7 +87,7 @@ export function SeatingPlanView({
 
         <div className="kpi-card">
           <span className="kpi-label">Hard Violations</span>
-          <strong>{displayHardViolations ?? '—'}</strong>
+          <strong>{output.metrics.hard_violations ?? '—'}</strong>
           <span className="kpi-sub">
             Baseline: {output.metrics.baseline_hard_violations ?? 'N/A'}
           </span>
@@ -104,20 +119,18 @@ export function SeatingPlanView({
         )}
       </div>
 
-      {(activeConflicts.length > 0 || output.warnings.length > 0) && (
+      {(output.conflicts.length > 0 || output.warnings.length > 0) && (
         <section className="card diagnostics-panel">
           <h2>Conflicts &amp; Warnings</h2>
-          {activeConflicts.length > 0 && (
+          {output.conflicts.length > 0 && (
             <div className="diag-group">
-              <h3>Conflicts ({activeConflicts.length})</h3>
+              <h3>Conflicts ({output.conflicts.length})</h3>
               <ul className="diag-list">
-                {activeConflicts.map((c) => (
+                {output.conflicts.map((c) => (
                   <li key={c.conflict_id} className={`diag-item diag-${c.severity}`}>
                     <div className="diag-top">
                       <span className="badge badge-danger">{c.category}</span>
-                      {c.constraint_ids.length > 0 && (
-                        <code>{c.constraint_ids.join(', ')}</code>
-                      )}
+                      {c.constraint_ids.length > 0 && <code>{c.constraint_ids.join(', ')}</code>}
                     </div>
                     <p>{c.description}</p>
                     {c.suggested_relaxation && (
@@ -139,9 +152,7 @@ export function SeatingPlanView({
                   <li key={`${w.code}-${idx}`} className="diag-item diag-warning">
                     <div className="diag-top">
                       <span className="badge badge-gold">{w.code}</span>
-                      {w.constraint_ids.length > 0 && (
-                        <code>{w.constraint_ids.join(', ')}</code>
-                      )}
+                      {w.constraint_ids.length > 0 && <code>{w.constraint_ids.join(', ')}</code>}
                     </div>
                     <p>{w.message}</p>
                   </li>
@@ -153,71 +164,139 @@ export function SeatingPlanView({
       )}
 
       {output.assignments.length > 0 && (
-        <section className="tables-grid" aria-label="Tables seating arrangement">
-          {output.assignments.map((tbl) => {
-            const pct = Math.min(100, Math.round((tbl.seats_used / tbl.capacity) * 100));
-            return (
-              <article key={tbl.table_id} className="table-card">
-                <header className="table-card-header">
-                  <div>
-                    <h3>{tbl.table_name}</h3>
-                    <span className="table-id-sub">
-                      {tbl.table_id} · {ZONE_LABELS[tbl.zone] ?? tbl.zone}
-                    </span>
-                  </div>
-                  <div className="table-cap-meta">
-                    <span className="cap-pill">
-                      {tbl.seats_used}/{tbl.capacity} seats
-                    </span>
-                  </div>
-                </header>
+        <div className="floorplan-layout">
+          <section className="card venue-canvas" aria-label="Interactive venue floor plan">
+            <div className="stage-banner" role="img" aria-label="Mandap and Wedding Stage at top of hall">
+              <span className="stage-eyebrow">Mandap &amp; Ceremonial Stage</span>
+              <span className="stage-sub">Select any round table below to inspect guests or move parties</span>
+            </div>
 
-                <div className="cap-bar" aria-hidden="true">
-                  <div className="cap-bar-fill" style={{ width: `${pct}%` }} />
-                </div>
-
-                <ul className="assigned-guests">
-                  {tbl.guest_ids.map((gid) => {
-                    const g = guestMap.get(gid);
-                    return (
-                      <li key={gid} className="assigned-guest-row">
-                        <div className="guest-info">
-                          <strong>{g?.name ?? gid}</strong>
-                          <span className="guest-sub">
-                            <code>{gid}</code> · {g?.family_group ?? '—'} · {g?.dietary ?? 'veg'}
-                            {g?.vip ? ' · VIP' : ''}
-                            {g?.wheelchair_required ? ' · Step-Free' : ''}
-                            {g?.party_id ? ` · ${g.party_id}` : ''}
-                          </span>
-                        </div>
-                        <div className="reassign-control">
-                          <label htmlFor={`move-${gid}`} className="visually-hidden">
-                            Reassign {g?.name ?? gid} to table
-                          </label>
-                          <select
-                            id={`move-${gid}`}
-                            value={tbl.table_id}
-                            disabled={validatingMove}
-                            onChange={(e) => onMoveGuest(gid, tbl.table_id, e.target.value)}
+            <div className="zone-bands">
+              {ZONE_ORDER.map(({ zone, label, subtitle }) => {
+                const zoneTables = output.assignments.filter((a) => a.zone === zone);
+                if (zoneTables.length === 0) return null;
+                return (
+                  <div key={zone} className="zone-band">
+                    <div className="zone-band-header">
+                      <h3>{label}</h3>
+                      <span>{subtitle}</span>
+                    </div>
+                    <div className="round-tables-row">
+                      {zoneTables.map((tbl) => {
+                        const cfg = tableConfigMap.get(tbl.table_id);
+                        const isSelected = selectedAssignment?.table_id === tbl.table_id;
+                        const isFull = tbl.seats_used >= tbl.capacity;
+                        return (
+                          <button
+                            key={tbl.table_id}
+                            type="button"
+                            className={`round-table-node ${isSelected ? 'selected' : ''} ${
+                              isFull ? 'full' : ''
+                            }`}
+                            aria-pressed={isSelected}
+                            onClick={() => setSelectedTableId(tbl.table_id)}
                           >
-                            {output.assignments.map((opt) => (
-                              <option key={opt.table_id} value={opt.table_id}>
-                                {opt.table_id} ({opt.seats_used}/{opt.capacity})
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </li>
-                    );
-                  })}
-                  {tbl.guest_ids.length === 0 && (
-                    <li className="empty-table-note">Empty table (0 seats used)</li>
-                  )}
-                </ul>
-              </article>
-            );
-          })}
-        </section>
+                            <span className="rt-id">{tbl.table_id}</span>
+                            <strong className="rt-cap">
+                              {tbl.seats_used}/{tbl.capacity}
+                            </strong>
+                            <span className="rt-name">{tbl.table_name}</span>
+                            {cfg?.wheelchair_accessible && (
+                              <span className="rt-acc-badge" title="Step-Free / Wheelchair Accessible">
+                                ♿ Step-Free
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {selectedAssignment && (
+            <aside className="card table-inspector" aria-label="Selected table inspector">
+              <header className="inspector-header">
+                <div>
+                  <span className="eyebrow">
+                    {ZONE_ORDER.find((z) => z.zone === selectedAssignment.zone)?.label ??
+                      selectedAssignment.zone}
+                  </span>
+                  <h2>{selectedAssignment.table_name}</h2>
+                  <p className="muted-meta">
+                    {selectedAssignment.table_id} · {selectedAssignment.seats_used} /{' '}
+                    {selectedAssignment.capacity} seats used
+                    {tableConfigMap.get(selectedAssignment.table_id)?.wheelchair_accessible
+                      ? ' · ♿ Step-Free'
+                      : ''}
+                  </p>
+                </div>
+              </header>
+
+              <div className="cap-bar" aria-hidden="true">
+                <div
+                  className="cap-bar-fill"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round((selectedAssignment.seats_used / selectedAssignment.capacity) * 100),
+                    )}%`,
+                  }}
+                />
+              </div>
+
+              <ul className="assigned-guests">
+                {selectedAssignment.guest_ids.map((gid) => {
+                  const g = guestMap.get(gid);
+                  const unit = unitMap.get(gid);
+                  const isMultiUnit = unit && unit.guestIds.length > 1;
+                  return (
+                    <li key={gid} className="assigned-guest-row">
+                      <div className="guest-info">
+                        <strong>{g?.name ?? gid}</strong>
+                        <span className="guest-sub">
+                          <code>{gid}</code> · {g?.family_group ?? '—'} · {g?.dietary ?? 'veg'}
+                          {g?.vip ? ' · VIP' : ''}
+                          {g?.wheelchair_required ? ' · ♿ Step-Free' : ''}
+                          {isMultiUnit ? ` · Unit: ${unit.label} (${unit.guestIds.length} guests)` : ''}
+                        </span>
+                      </div>
+                      <div className="reassign-control">
+                        <label htmlFor={`move-${gid}`} className="visually-hidden">
+                          {isMultiUnit
+                            ? `Move merged unit ${unit.label} to table`
+                            : `Reassign ${g?.name ?? gid} to table`}
+                        </label>
+                        <select
+                          id={`move-${gid}`}
+                          value={selectedAssignment.table_id}
+                          disabled={validatingMove}
+                          onChange={(e) =>
+                            onMoveGuest(gid, selectedAssignment.table_id, e.target.value)
+                          }
+                        >
+                          {output.assignments.map((opt) => (
+                            <option key={opt.table_id} value={opt.table_id}>
+                              {opt.table_id} ({opt.seats_used}/{opt.capacity})
+                              {isMultiUnit && opt.table_id !== selectedAssignment.table_id
+                                ? ' — Move Unit'
+                                : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </li>
+                  );
+                })}
+                {selectedAssignment.guest_ids.length === 0 && (
+                  <li className="empty-table-note">Empty table (0 seats used)</li>
+                )}
+              </ul>
+            </aside>
+          )}
+        </div>
       )}
     </div>
   );
