@@ -19,7 +19,7 @@
   ],
   "additionalProperties": false,
   "properties": {
-    "schema_version": { "type": "string", "minLength": 1 },
+    "schema_version": { "type": "string", "const": "1.0.0" },
     "event_id": { "type": "string" },
     "status": {
       "type": "string",
@@ -36,7 +36,7 @@
       "description": "Raw CP-SAT objective value (may include big-M relaxation penalties when relaxation_applied=true); null when no solution exists."
     },
     "best_bound": {
-      "type": ["integer", "null"],
+      "type": ["number", "null"],
       "description": "CP-SAT best objective bound; null when no meaningful bound exists."
     },
     "metrics": {
@@ -55,13 +55,21 @@
         "total_guests": { "type": "integer", "minimum": 0 },
         "assigned_guests": { "type": "integer", "minimum": 0 },
         "tables_used": { "type": "integer", "minimum": 0 },
-        "hard_violations": { "type": "integer", "minimum": 0 },
+        "hard_violations": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Number of violated hard constraint IDs independently recomputed from the final assignment; null when no assignment exists."
+        },
         "total_soft_penalty": {
           "type": ["integer", "null"],
           "minimum": 0,
           "description": "Sum of all soft-constraint penalties independently recomputed by the validator, excluding big-M relaxation penalties. Null when no valid assignment exists."
         },
-        "baseline_hard_violations": { "type": "integer", "minimum": 0 },
+        "baseline_hard_violations": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Number of violated hard constraint IDs for the greedy baseline; null when no baseline assignment exists."
+        },
         "baseline_total_soft_penalty": {
           "type": ["integer", "null"],
           "minimum": 0,
@@ -108,7 +116,23 @@
             "items": { "type": "string" }
           },
           "severity": { "type": "string", "enum": ["hard", "soft"] },
-          "category": { "type": "string" },
+          "category": {
+            "type": "string",
+            "enum": [
+              "DUPLICATE_ID",
+              "UNKNOWN_REFERENCE",
+              "INVALID_PARTY",
+              "UNIT_CONTRADICTION",
+              "PIN_CONTRADICTION",
+              "PAIR_LIMIT_EXCEEDED",
+              "CAPACITY_SHORTFALL",
+              "ACCESSIBILITY_SHORTFALL",
+              "OVERSIZED_UNIT",
+              "SEPARATION_CONFLICT",
+              "RELAXED_CONSTRAINT",
+              "STRICT_INFEASIBLE_RELAX_TIMEOUT"
+            ]
+          },
           "description": { "type": "string" },
           "involved_guest_ids": {
             "type": "array",
@@ -125,7 +149,15 @@
         "required": ["code", "message", "constraint_ids", "guest_ids"],
         "additionalProperties": false,
         "properties": {
-          "code": { "type": "string" },
+          "code": {
+            "type": "string",
+            "enum": [
+              "UNAVOIDABLE_SOFT_PENALTY",
+              "VIP_OVER_STAGE_CAPACITY",
+              "KEEP_SEPARATE_CONFLICT",
+              "AVOID_IN_UNIT"
+            ]
+          },
           "message": { "type": "string" },
           "constraint_ids": {
             "type": "array",

@@ -9,7 +9,7 @@
   "properties": {
     "schema_version": {
       "type": "string",
-      "minLength": 1,
+      "const": "1.0.0",
       "default": "1.0.0"
     },
     "event": {
@@ -21,7 +21,12 @@
         "name": { "type": "string", "minLength": 1 },
         "max_solve_seconds": { "type": "number", "minimum": 1, "maximum": 25, "default": 15 },
         "random_seed": { "type": "integer", "default": 42 },
-        "num_workers": { "type": "integer", "minimum": 1, "default": 1 },
+        "num_workers": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1,
+          "description": "Default 1 is test-oriented for determinism; production API must explicitly configure based on available compute resources."
+        },
         "allow_relaxation": { "type": "boolean", "default": true }
       }
     },
@@ -127,7 +132,7 @@
               "constraint_id": { "type": "string", "minLength": 1 },
               "guest_a": { "type": "string", "minLength": 1 },
               "guest_b": { "type": "string", "minLength": 1 },
-              "weight": { "type": "integer", "minimum": 0, "default": 8 }
+              "weight": { "type": "integer", "minimum": 0, "maximum": 1000 }
             }
           },
           "default": []
@@ -143,7 +148,7 @@
               "constraint_id": { "type": "string", "minLength": 1 },
               "guest_a": { "type": "string", "minLength": 1 },
               "guest_b": { "type": "string", "minLength": 1 },
-              "weight": { "type": "integer", "minimum": 0, "default": 12 }
+              "weight": { "type": "integer", "minimum": 0, "maximum": 1000 }
             }
           },
           "default": []
@@ -183,7 +188,7 @@
                 "minItems": 1,
                 "items": { "type": "string", "enum": ["stage_front", "main_hall", "exit_near", "quiet_corner"] }
               },
-              "weight": { "type": "integer", "minimum": 0, "default": 5 }
+              "weight": { "type": "integer", "minimum": 0, "maximum": 1000 }
             }
           },
           "default": []
@@ -192,14 +197,14 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "family_cohesion": { "type": "integer", "minimum": 0, "default": 10 },
-            "vip_stage_proximity": { "type": "integer", "minimum": 0, "default": 8 },
-            "elder_preference": { "type": "integer", "minimum": 0, "default": 6 },
-            "dietary_grouping": { "type": "integer", "minimum": 0, "default": 3 },
-            "keep_together_default": { "type": "integer", "minimum": 0, "default": 8 },
-            "avoid_together_default": { "type": "integer", "minimum": 0, "default": 12 },
-            "soft_zone_preference_default": { "type": "integer", "minimum": 0, "default": 5 },
-            "table_balance": { "type": "integer", "minimum": 0, "default": 0 }
+            "family_cohesion": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 10 },
+            "vip_stage_proximity": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 8 },
+            "elder_preference": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 6 },
+            "dietary_grouping": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 3 },
+            "keep_together_default": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 8 },
+            "avoid_together_default": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 12 },
+            "soft_zone_preference_default": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 5 },
+            "table_balance": { "type": "integer", "const": 0, "default": 0 }
           },
           "default": {}
         }
