@@ -9,6 +9,7 @@ interface StudioTopBarProps {
   demoLabel: string | null;
   activeDrawer: StudioDrawer;
   solving: boolean;
+  busy?: boolean;
   onToggleDrawer: (drawer: StudioDrawer) => void;
   onUpdateEvent: (patch: Partial<ShaadiSeatingInput['event']>) => void;
   onLoadDemo: (guests: number) => void;
@@ -23,6 +24,7 @@ export function StudioTopBar({
   demoLabel,
   activeDrawer,
   solving,
+  busy = false,
   onToggleDrawer,
   onUpdateEvent,
   onLoadDemo,
@@ -78,7 +80,7 @@ export function StudioTopBar({
             id="demo-scenario-select"
             className="demo-select"
             value=""
-            disabled={solving}
+            disabled={solving || busy}
             onChange={(e) => {
               const n = Number(e.target.value);
               if (n > 0) onLoadDemo(n);
@@ -140,7 +142,7 @@ export function StudioTopBar({
           type="button"
           className="btn-primary solve-cta"
           onClick={onSolve}
-          disabled={solving || input.guests.length === 0 || input.tables.length === 0}
+          disabled={solving || busy || input.guests.length === 0 || input.tables.length === 0}
         >
           {solving ? 'Optimizing…' : output ? 'Re-Solve Plan' : 'Generate Seating Plan'}
         </button>

@@ -3,8 +3,8 @@ import test from 'node:test';
 import { DEFAULT_LENS, getMatchingTableIds } from './lensFilter.ts';
 import { parseGuestsCsv } from './csvImport.ts';
 import { removeTableFromInput } from './eventMutations.ts';
-import { buildMovedAssignments, shouldAcceptSolveResult } from './seatingEdits.ts';
-import { DRAFT_SCHEMA_VERSION, parseStudioDraft, saveStudioDraft } from './storage.ts';
+import { buildMovedAssignments, createAsyncOperationCoordinator, shouldAcceptSolveResult } from './seatingEdits.ts';
+import { clearStudioDraft, DRAFT_SCHEMA_VERSION, parseStudioDraft, saveStudioDraft } from './storage.ts';
 import type { ShaadiSeatingInput, ShaadiSeatingOutput } from '../types/seating.ts';
 
 function makeSampleInput(): ShaadiSeatingInput {
@@ -181,6 +181,73 @@ test('parseStudioDraft rejects corrupted JSON, wrong version, and incomplete dra
     ),
     null,
   );
+
+  // Invalid table zone -> rejected
+  const badZone = makeSampleInput();
+  (badZone.tables[0] as unknown as { zone: string }).zone = 'rooftop';
+  assert.equal(
+    parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: badZone, output: null })),
+    null,
+  );
+
+  // Invalid guest enum -> rejected
+  const badEnum = makeSampleInput();
+  (badEnum.guests[0] as unknown as { dietary: string }).dietary = 'keto';
+  assert.equal(
+    parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: badEnum, output: null })),
+    null,
+  );
+
+  // Incomplete constraints object (missing soft_weights or must_together) -> rejected
+  const badConstraints = makeSampleInput();
+  delete (badConstraints.constraints as unknown as Record<string, unknown>).soft_weights;
+  assert.equal(
+    parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: badConstraints, output: null })),
+    null,
+  );
+
+  // Invalid event max_solve_seconds (> 25) -> rejected
+  const badEvent = makeSampleInput();
+  badEvent.event.max_solve_seconds = 60;
+  assert.equal(
+    parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: badEvent, output: null })),
+    null,
+  );
+
+  // Invalid assignment structure inside output -> rejected
+  const badOut = makeOutput(['G1', 'G2'], ['G3']);
+  (badOut.assignments[0] as unknown as { seats_used: number }).seats_used = -1;
+  assert.equal(
+    parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: makeSampleInput(), output: badOut })),
+    null,
+  );
+
+  // Complete valid draft with output -> accepted
+  const fullParsed = parseStudioDraft(
+    JSON.stringify({
+      version: DRAFT_SCHEMA_VERSION,
+      savedAt: '2026-12-18T12:00:00Z',
+      input: makeSampleInput(),
+      output: makeOutput(['G1', 'G2'], ['G3']),
+      isDemoMode: false,
+      demoLabel: null,
+    }),
+  );
+  assert.ok(fullParsed);
+  assert.equal(fullParsed.output?.status, 'OPTIMAL');
+});
+
+test('clearStudioDraft reports removal success and catches storage errors', () => {
+  const okClear = clearStudioDraft({ removeItem: () => undefined });
+  assert.deepEqual(okClear, { ok: true });
+
+  const failClear = clearStudioDraft({
+    removeItem: () => {
+      throw new DOMException('Storage blocked', 'SecurityError');
+    },
+  });
+  assert.equal(failClear.ok, false);
+  if (!failClear.ok) assert.match(failClear.error, /Storage blocked/);
 });
 
 test('saveStudioDraft returns explicit success and catches QuotaExceededError / SecurityError', () => {
@@ -200,9 +267,28 @@ test('saveStudioDraft returns explicit success and catches QuotaExceededError / 
   if (!failRes.ok) assert.match(failRes.error, /Quota exceeded/);
 });
 
-test('shouldAcceptSolveResult discards stale responses when input version advances', () => {
+test('shouldAcceptSolveResult and AsyncOperationCoordinator prevent concurrent race and stale validation overwrite', () => {
   assert.equal(shouldAcceptSolveResult(3, 3), true);
   assert.equal(shouldAcceptSolveResult(3, 4), false);
+
+  const coord = createAsyncOperationCoordinator();
+
+  // Manual validation starts first
+  const valToken = coord.begin('validate');
+  assert.ok(valToken !== null);
+  assert.equal(coord.getInFlight(), 'validate');
+
+  // Concurrent solve cannot start while validation is in flight
+  assert.equal(coord.begin('solve'), null);
+
+  // If input/state is invalidated and a newer solve runs, the stale manual validation cannot overwrite it
+  coord.invalidate();
+  const solveToken = coord.begin('solve');
+  assert.ok(solveToken !== null);
+  assert.equal(coord.shouldAccept(valToken), false);
+  assert.equal(coord.shouldAccept(solveToken), true);
+  coord.finish('solve', solveToken);
+  assert.equal(coord.getInFlight(), 'none');
 });
 
 test('getMatchingTableIds filters by family, side, attributes, conflicts, and query', () => {

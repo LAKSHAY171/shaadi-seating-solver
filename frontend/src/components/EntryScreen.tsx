@@ -1,5 +1,9 @@
+import { useState } from 'react';
+
 interface EntryScreenProps {
   savedDraftName: string | null;
+  draftNotice: string | null;
+  storageError: string | null;
   onResumeDraft: () => void;
   onDiscardDraft: () => void;
   onCreateEvent: () => void;
@@ -10,6 +14,8 @@ interface EntryScreenProps {
 
 export function EntryScreen({
   savedDraftName,
+  draftNotice,
+  storageError,
   onResumeDraft,
   onDiscardDraft,
   onCreateEvent,
@@ -17,6 +23,24 @@ export function EntryScreen({
   onExploreDemo,
   loading,
 }: EntryScreenProps) {
+  const [pendingAction, setPendingAction] = useState<'create' | 'csv' | null>(null);
+
+  const handleStartAction = (kind: 'create' | 'csv') => {
+    if (savedDraftName) {
+      setPendingAction(kind);
+      return;
+    }
+    if (kind === 'csv') onImportCsv();
+    else onCreateEvent();
+  };
+
+  const confirmReplaceDraft = () => {
+    const action = pendingAction;
+    setPendingAction(null);
+    if (action === 'csv') onImportCsv();
+    else if (action === 'create') onCreateEvent();
+  };
+
   return (
     <main className="entry-shell">
       <div className="entry-hero">
@@ -27,6 +51,18 @@ export function EntryScreen({
           venue, balance family politics and accessibility, and inspect every table live.
         </p>
       </div>
+
+      {storageError && (
+        <div className="error-box" role="alert">
+          Draft storage error: {storageError}
+        </div>
+      )}
+
+      {draftNotice && !storageError && (
+        <div className="info-box" role="status">
+          {draftNotice}
+        </div>
+      )}
 
       {savedDraftName && (
         <section className="resume-draft-banner" aria-label="Saved local draft">
@@ -40,8 +76,40 @@ export function EntryScreen({
             <button type="button" className="btn-primary" onClick={onResumeDraft}>
               Resume Draft
             </button>
-            <button type="button" className="btn-ghost" onClick={onDiscardDraft}>
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => {
+                setPendingAction(null);
+                onDiscardDraft();
+              }}
+            >
               Discard Draft
+            </button>
+          </div>
+        </section>
+      )}
+
+      {savedDraftName && pendingAction && (
+        <section
+          className="resume-draft-banner"
+          role="alertdialog"
+          aria-label="Replace saved draft confirmation"
+        >
+          <div>
+            <span className="entry-badge badge-demo">Confirm Draft Replacement</span>
+            <p>
+              You have a saved browser-local draft for <strong>{savedDraftName}</strong>.{' '}
+              {pendingAction === 'csv' ? 'Importing a new Guest CSV' : 'Creating a new Wedding Event'}{' '}
+              will replace that saved draft.
+            </p>
+          </div>
+          <div className="resume-actions">
+            <button type="button" className="btn-primary" onClick={confirmReplaceDraft}>
+              Replace Draft &amp; Continue
+            </button>
+            <button type="button" className="btn-ghost" onClick={() => setPendingAction(null)}>
+              Keep Saved Draft
             </button>
           </div>
         </section>
@@ -55,7 +123,12 @@ export function EntryScreen({
             Set up your own wedding hall, configure tables and zones, and add guests and family
             constraints from scratch.
           </p>
-          <button type="button" className="btn-primary" onClick={onCreateEvent} disabled={loading}>
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => handleStartAction('create')}
+            disabled={loading}
+          >
             Create Wedding Event
           </button>
         </article>
@@ -67,7 +140,12 @@ export function EntryScreen({
             Bring an existing spreadsheet of guests, families, dietary needs, and party groups with
             strict row-level validation.
           </p>
-          <button type="button" className="btn-secondary" onClick={onImportCsv} disabled={loading}>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => handleStartAction('csv')}
+            disabled={loading}
+          >
             Import Guest CSV
           </button>
         </article>

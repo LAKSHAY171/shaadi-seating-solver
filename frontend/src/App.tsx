@@ -17,7 +17,7 @@ import type {
 } from './types/seating';
 import { removeTableFromInput } from './utils/eventMutations';
 import { DEFAULT_LENS, type LensFilterState } from './utils/lensFilter';
-import { buildMovedAssignments, shouldAcceptSolveResult } from './utils/seatingEdits';
+import { buildMovedAssignments, createAsyncOperationCoordinator } from './utils/seatingEdits';
 import { clearStudioDraft, loadStudioDraft, saveStudioDraft } from './utils/storage';
 
 const DEFAULT_WEIGHTS: SoftWeights = {
@@ -107,6 +107,7 @@ export function App() {
   const [demoLabel, setDemoLabel] = useState<string | null>(initialDraft?.demoLabel ?? null);
   const [localSavedAt, setLocalSavedAt] = useState<string | null>(initialDraft?.savedAt ?? null);
   const [storageError, setStorageError] = useState<string | null>(null);
+  const [draftNotice, setDraftNotice] = useState<string | null>(null);
 
   const [activeDrawer, setActiveDrawer] = useState<StudioDrawer>('none');
   const [selectedTableId, setSelectedTableId] = useState<string>(
@@ -120,15 +121,15 @@ export function App() {
   const [manualStatus, setManualStatus] = useState<ManualValidationResult | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
 
-  // Monotonic input version to discard stale async solve/validation responses
-  const inputVersionRef = useRef(0);
+  // Coordinates mutually exclusive solve/validation runs and discards stale responses
+  const opCoordinatorRef = useRef(createAsyncOperationCoordinator());
   const drawerRef = useRef<HTMLDialogElement>(null);
   const pointerDownOutsideRef = useRef(false);
 
   const updateInput = (
     updater: ShaadiSeatingInput | ((prev: ShaadiSeatingInput) => ShaadiSeatingInput),
   ) => {
-    inputVersionRef.current += 1;
+    opCoordinatorRef.current.invalidate();
     setInput(updater);
   };
 
@@ -162,6 +163,7 @@ export function App() {
   const handleLoadDemo = async (count: number) => {
     setLoadingDemo(true);
     setApiError(null);
+    setDraftNotice(null);
     try {
       const sample = normalizeSample(await fetchSampleEvent(count));
       updateInput(sample);
@@ -185,6 +187,7 @@ export function App() {
     updateInput(blank);
     setOutput(null);
     setManualStatus(null);
+    setDraftNotice(null);
     setIsDemoMode(false);
     setDemoLabel(null);
     setSelectedTableId(blank.tables[0]?.table_id ?? '');
@@ -194,13 +197,14 @@ export function App() {
   };
 
   const handleSolve = async () => {
-    const requestVersion = inputVersionRef.current;
+    const token = opCoordinatorRef.current.begin('solve');
+    if (token === null) return;
     setSolving(true);
     setApiError(null);
     setManualStatus(null);
     try {
       const res = await solveSeating(input);
-      if (!shouldAcceptSolveResult(requestVersion, inputVersionRef.current)) {
+      if (!opCoordinatorRef.current.shouldAccept(token)) {
         setApiError('Event changed while solving; stale solver result was discarded.');
         return;
       }
@@ -212,23 +216,23 @@ export function App() {
         );
       }
     } catch (err) {
-      if (shouldAcceptSolveResult(requestVersion, inputVersionRef.current)) {
+      if (opCoordinatorRef.current.shouldAccept(token)) {
         setApiError(err instanceof Error ? err.message : 'Solve request failed.');
       }
     } finally {
-      if (shouldAcceptSolveResult(requestVersion, inputVersionRef.current)) {
-        setSolving(false);
-      } else {
-        setSolving(false);
-      }
+      opCoordinatorRef.current.finish('solve', token);
+      setSolving(false);
     }
   };
 
   const handleMoveGuestOrUnit = async (guestId: string, fromTableId: string, toTableId: string) => {
     if (!output || fromTableId === toTableId) return;
-    const requestVersion = inputVersionRef.current;
+    const token = opCoordinatorRef.current.begin('validate');
+    if (token === null) return;
+
     const moveRes = buildMovedAssignments(output, input, guestId, fromTableId, toTableId);
     if (!moveRes.ok) {
+      opCoordinatorRef.current.finish('validate', token);
       setManualStatus({
         valid: false,
         error: moveRes.error,
@@ -243,7 +247,7 @@ export function App() {
     setApiError(null);
     try {
       const validation = await validateManualAssignment(input, moveRes.nextAssignments);
-      if (!shouldAcceptSolveResult(requestVersion, inputVersionRef.current)) {
+      if (!opCoordinatorRef.current.shouldAccept(token)) {
         return;
       }
       setManualStatus(validation);
@@ -262,10 +266,11 @@ export function App() {
         });
       }
     } catch (err) {
-      if (shouldAcceptSolveResult(requestVersion, inputVersionRef.current)) {
+      if (opCoordinatorRef.current.shouldAccept(token)) {
         setApiError(err instanceof Error ? err.message : 'Validation request failed.');
       }
     } finally {
+      opCoordinatorRef.current.finish('validate', token);
       setValidatingMove(false);
     }
   };
@@ -280,6 +285,8 @@ export function App() {
         )}
         <EntryScreen
           savedDraftName={savedDraftName}
+          draftNotice={draftNotice}
+          storageError={storageError}
           loading={loadingDemo}
           onResumeDraft={() => {
             const latest = loadStudioDraft();
@@ -291,12 +298,22 @@ export function App() {
               setLocalSavedAt(latest.savedAt);
               setSelectedTableId(latest.input.tables[0]?.table_id ?? 'T1');
             }
+            setDraftNotice(null);
+            setStorageError(null);
             setInStudio(true);
           }}
           onDiscardDraft={() => {
-            clearStudioDraft();
-            setSavedDraftName(null);
-            setOutput(null);
+            const res = clearStudioDraft();
+            if (res.ok) {
+              setSavedDraftName(null);
+              setOutput(null);
+              setLocalSavedAt(null);
+              setStorageError(null);
+              setDraftNotice('Browser-local draft discarded.');
+            } else {
+              setStorageError(res.error);
+              setDraftNotice(null);
+            }
           }}
           onCreateEvent={() => handleCreateEvent(true)}
           onImportCsv={() => handleCreateEvent(true)}
@@ -315,6 +332,7 @@ export function App() {
         demoLabel={demoLabel}
         activeDrawer={activeDrawer}
         solving={solving}
+        busy={validatingMove}
         onToggleDrawer={setActiveDrawer}
         onUpdateEvent={(patch) =>
           updateInput((prev) => ({ ...prev, event: { ...prev.event, ...patch } }))
@@ -556,7 +574,7 @@ export function App() {
           output={output}
           selectedTableId={selectedTableId}
           manualStatus={manualStatus}
-          validatingMove={validatingMove}
+          validatingMove={validatingMove || solving}
           localSavedAt={localSavedAt}
           storageError={storageError}
           onSelectTable={setSelectedTableId}
