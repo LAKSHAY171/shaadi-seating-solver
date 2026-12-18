@@ -45,7 +45,15 @@ def validate_and_score_assignment(
     tables_used = 0
     for a in assignments:
         tid = a["table_id"]
+        if tid not in table_by_id:
+            raise RuntimeError(f"Unknown table_id '{tid}' in assignment.")
         tbl = table_by_id[tid]
+        if a["table_name"] != tbl["name"]:
+            raise RuntimeError(f"Table '{tid}' table_name='{a['table_name']}' != '{tbl['name']}'.")
+        if a["zone"] != tbl["zone"]:
+            raise RuntimeError(f"Table '{tid}' zone='{a['zone']}' != '{tbl['zone']}'.")
+        if a["capacity"] != tbl["capacity"]:
+            raise RuntimeError(f"Table '{tid}' capacity={a['capacity']} != {tbl['capacity']}.")
         gids = a["guest_ids"]
         if gids:
             tables_used += 1

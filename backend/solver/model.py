@@ -150,10 +150,35 @@ def compute_greedy_baseline(
     data: dict[str, Any],
     preflight: PreflightResult,
 ) -> list[dict[str, Any]] | None:
-    """Deterministic greedy baseline respecting non-relaxable hard constraints."""
+    """Deterministic greedy baseline respecting all non-relaxable hard constraints."""
     tables = data["tables"]
     units = preflight.units
+    g_to_u = preflight.guest_to_unit_idx
     table_idx_by_id = {t["table_id"]: i for i, t in enumerate(tables)}
+
+    # Intersect allowed zones from non-relaxable hard_zone_preferences per unit
+    unit_allowed_zones: dict[int, set[str]] = {}
+    for c in data["constraints"]["hard_zone_preferences"]:
+        if c["relaxable"]:
+            continue
+        u_idx = g_to_u[c["guest_id"]]
+        pref = set(c["preferred_zones"])
+        if u_idx in unit_allowed_zones:
+            unit_allowed_zones[u_idx] &= pref
+        else:
+            unit_allowed_zones[u_idx] = pref
+        if not unit_allowed_zones[u_idx]:
+            return None
+
+    def _table_eligible(u_idx: int, t_idx: int) -> bool:
+        u = units[u_idx]
+        tbl = tables[t_idx]
+        if u.wheelchair_required and not tbl["wheelchair_accessible"]:
+            return False
+        allowed = unit_allowed_zones.get(u_idx)
+        if allowed is not None and tbl["zone"] not in allowed:
+            return False
+        return True
 
     remaining = [t["capacity"] for t in tables]
     table_guests: list[list[str]] = [[] for _ in tables]
@@ -166,18 +191,18 @@ def compute_greedy_baseline(
         key=lambda item: (not item[1].wheelchair_required, -item[1].seats_required, item[0]),
     )
 
-    for _, u in pinned:
+    for u_idx, u in pinned:
         t_idx = table_idx_by_id[u.pinned_table_id]  # type: ignore[index]
-        if remaining[t_idx] < u.seats_required:
+        if not _table_eligible(u_idx, t_idx) or remaining[t_idx] < u.seats_required:
             return None
         remaining[t_idx] -= u.seats_required
         table_seats[t_idx] += u.seats_required
         table_guests[t_idx].extend(u.guest_ids)
 
-    for _, u in unpinned:
+    for u_idx, u in unpinned:
         placed = False
-        for t_idx, tbl in enumerate(tables):
-            if u.wheelchair_required and not tbl["wheelchair_accessible"]:
+        for t_idx in range(len(tables)):
+            if not _table_eligible(u_idx, t_idx):
                 continue
             if remaining[t_idx] >= u.seats_required:
                 remaining[t_idx] -= u.seats_required

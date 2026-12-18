@@ -392,3 +392,50 @@ def test_validator_catches_corrupted_assignment():
     corrupted[1]["seats_used"] += 1
     with pytest.raises(RuntimeError):
         validate_and_score_assignment(data, preflight, corrupted, enforce_non_relaxable=True)
+
+
+def test_greedy_baseline_non_relaxable_zone_and_conflicts():
+    from backend.solver.model import compute_greedy_baseline
+
+    # 1. Greedy baseline chooses a later table (T3 quiet_corner) when T1/T2 (main_hall) violate non-relaxable zone
+    ref = load_ref()
+    ref["tables"][0]["wheelchair_accessible"] = True
+    ref["guests"] = [
+        {"guest_id": "G1", "name": "G1", "family_group": "FA", "side": "bride"},
+    ]
+    ref["constraints"] = {
+        "hard_zone_preferences": [
+            {"constraint_id": "hz_quiet", "guest_id": "G1", "preferred_zones": ["quiet_corner"], "relaxable": False}
+        ]
+    }
+    data, errs = validate_and_normalize(ref)
+    assert data is not None and not errs
+    preflight = run_preflight(data)
+    baseline = compute_greedy_baseline(data, preflight)
+    assert baseline is not None
+    # 3. Valid baseline has zero violations of all non-relaxable hard constraints
+    b_metrics = validate_and_score_assignment(data, preflight, baseline, enforce_non_relaxable=True)
+    assert b_metrics.hard_violations == 0
+    by_table = {a["table_id"]: a["guest_ids"] for a in baseline}
+    assert by_table["T3"] == ["G1"]
+
+    # 2. Conflicting pin + non-relaxable zone requirement produces no baseline (None)
+    ref["guests"][0]["pinned_table_id"] = "T1"  # T1 is main_hall, hz_quiet requires quiet_corner
+    data2, errs2 = validate_and_normalize(ref)
+    assert data2 is not None and not errs2
+    preflight2 = run_preflight(data2)
+    assert compute_greedy_baseline(data2, preflight2) is None
+
+
+def test_validator_catches_corrupted_table_metadata():
+    ref = load_ref()
+    data, errs = validate_and_normalize(ref)
+    assert data is not None and not errs
+    preflight = run_preflight(data)
+    res = solve(ref)
+
+    for field, bad_val in [("table_name", "Wrong Name"), ("zone", "stage_front"), ("capacity", 99)]:
+        corrupted = copy.deepcopy(res["assignments"])
+        corrupted[0][field] = bad_val
+        with pytest.raises(RuntimeError):
+            validate_and_score_assignment(data, preflight, corrupted, enforce_non_relaxable=True)

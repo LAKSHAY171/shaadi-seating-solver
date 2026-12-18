@@ -93,7 +93,7 @@ def solve(wedding_input: dict[str, Any]) -> dict[str, Any]:
     baseline_hv: int | None = None
     baseline_soft: int | None = None
     if baseline_assignments is not None:
-        b_metrics = validate_and_score_assignment(data, preflight, baseline_assignments, enforce_non_relaxable=False)
+        b_metrics = validate_and_score_assignment(data, preflight, baseline_assignments, enforce_non_relaxable=True)
         baseline_hv = b_metrics.hard_violations
         baseline_soft = b_metrics.total_soft_penalty
 
