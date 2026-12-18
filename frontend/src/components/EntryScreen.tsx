@@ -1,7 +1,8 @@
 import { useState } from 'react';
+import { shouldConfirmEntryDraftReplacement } from '../utils/storage';
 
 interface EntryScreenProps {
-  savedDraftName: string | null;
+  savedDraft: { name: string; isDemoMode: boolean } | null;
   draftNotice: string | null;
   storageError: string | null;
   onResumeDraft: () => void;
@@ -12,8 +13,13 @@ interface EntryScreenProps {
   loading: boolean;
 }
 
+type PendingEntryAction =
+  | { kind: 'create' }
+  | { kind: 'csv' }
+  | { kind: 'demo'; guests: number };
+
 export function EntryScreen({
-  savedDraftName,
+  savedDraft,
   draftNotice,
   storageError,
   onResumeDraft,
@@ -23,22 +29,25 @@ export function EntryScreen({
   onExploreDemo,
   loading,
 }: EntryScreenProps) {
-  const [pendingAction, setPendingAction] = useState<'create' | 'csv' | null>(null);
+  const [pendingAction, setPendingAction] = useState<PendingEntryAction | null>(null);
 
-  const handleStartAction = (kind: 'create' | 'csv') => {
-    if (savedDraftName) {
-      setPendingAction(kind);
+  const handleStartAction = (action: PendingEntryAction) => {
+    if (shouldConfirmEntryDraftReplacement(savedDraft, action.kind)) {
+      setPendingAction(action);
       return;
     }
-    if (kind === 'csv') onImportCsv();
-    else onCreateEvent();
+    if (action.kind === 'csv') onImportCsv();
+    else if (action.kind === 'create') onCreateEvent();
+    else onExploreDemo(action.guests);
   };
 
   const confirmReplaceDraft = () => {
     const action = pendingAction;
     setPendingAction(null);
-    if (action === 'csv') onImportCsv();
-    else if (action === 'create') onCreateEvent();
+    if (!action) return;
+    if (action.kind === 'csv') onImportCsv();
+    else if (action.kind === 'create') onCreateEvent();
+    else onExploreDemo(action.guests);
   };
 
   return (
@@ -64,12 +73,14 @@ export function EntryScreen({
         </div>
       )}
 
-      {savedDraftName && (
+      {savedDraft && (
         <section className="resume-draft-banner" aria-label="Saved local draft">
           <div>
-            <span className="entry-badge">Browser-Local Draft Available</span>
+            <span className="entry-badge">
+              {savedDraft.isDemoMode ? 'Browser-Local Demo Draft' : 'Browser-Local Draft Available'}
+            </span>
             <p>
-              Continue editing <strong>{savedDraftName}</strong> from your local browser storage.
+              Continue editing <strong>{savedDraft.name}</strong> from your local browser storage.
             </p>
           </div>
           <div className="resume-actions">
@@ -90,7 +101,7 @@ export function EntryScreen({
         </section>
       )}
 
-      {savedDraftName && pendingAction && (
+      {savedDraft && pendingAction && (
         <section
           className="resume-draft-banner"
           role="alertdialog"
@@ -99,8 +110,12 @@ export function EntryScreen({
           <div>
             <span className="entry-badge badge-demo">Confirm Draft Replacement</span>
             <p>
-              You have a saved browser-local draft for <strong>{savedDraftName}</strong>.{' '}
-              {pendingAction === 'csv' ? 'Importing a new Guest CSV' : 'Creating a new Wedding Event'}{' '}
+              You have a saved browser-local draft for <strong>{savedDraft.name}</strong>.{' '}
+              {pendingAction.kind === 'csv'
+                ? 'Importing a new Guest CSV'
+                : pendingAction.kind === 'demo'
+                  ? `Launching the ${pendingAction.guests}-Guest Demo`
+                  : 'Creating a new Wedding Event'}{' '}
               will replace that saved draft.
             </p>
           </div>
@@ -126,7 +141,7 @@ export function EntryScreen({
           <button
             type="button"
             className="btn-primary"
-            onClick={() => handleStartAction('create')}
+            onClick={() => handleStartAction({ kind: 'create' })}
             disabled={loading}
           >
             Create Wedding Event
@@ -143,7 +158,7 @@ export function EntryScreen({
           <button
             type="button"
             className="btn-secondary"
-            onClick={() => handleStartAction('csv')}
+            onClick={() => handleStartAction({ kind: 'csv' })}
             disabled={loading}
           >
             Import Guest CSV
@@ -161,7 +176,7 @@ export function EntryScreen({
             <button
               type="button"
               className="btn-primary"
-              onClick={() => onExploreDemo(10)}
+              onClick={() => handleStartAction({ kind: 'demo', guests: 10 })}
               disabled={loading}
             >
               {loading ? 'Loading…' : 'Launch 10-Guest Demo'}
@@ -169,7 +184,7 @@ export function EntryScreen({
             <button
               type="button"
               className="btn-ghost"
-              onClick={() => onExploreDemo(50)}
+              onClick={() => handleStartAction({ kind: 'demo', guests: 50 })}
               disabled={loading}
             >
               50 Guests
@@ -177,7 +192,7 @@ export function EntryScreen({
             <button
               type="button"
               className="btn-ghost"
-              onClick={() => onExploreDemo(400)}
+              onClick={() => handleStartAction({ kind: 'demo', guests: 400 })}
               disabled={loading}
             >
               400 Guests

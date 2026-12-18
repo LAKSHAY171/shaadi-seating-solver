@@ -18,7 +18,12 @@ import type {
 import { removeTableFromInput } from './utils/eventMutations';
 import { DEFAULT_LENS, type LensFilterState } from './utils/lensFilter';
 import { buildMovedAssignments, createAsyncOperationCoordinator } from './utils/seatingEdits';
-import { clearStudioDraft, loadStudioDraft, saveStudioDraft } from './utils/storage';
+import {
+  clearStudioDraft,
+  loadStudioDraft,
+  saveStudioDraft,
+  shouldConfirmStudioDemoSwitch,
+} from './utils/storage';
 
 const DEFAULT_WEIGHTS: SoftWeights = {
   family_cohesion: 10,
@@ -96,9 +101,12 @@ function normalizeSample(sample: ShaadiSeatingInput): ShaadiSeatingInput {
 export function App() {
   const initialDraft = loadStudioDraft();
   const [inStudio, setInStudio] = useState<boolean>(initialDraft !== null);
-  const [savedDraftName, setSavedDraftName] = useState<string | null>(
-    initialDraft?.input.event.name ?? null,
+  const [savedDraftInfo, setSavedDraftInfo] = useState<{ name: string; isDemoMode: boolean } | null>(
+    initialDraft
+      ? { name: initialDraft.input.event.name, isDemoMode: initialDraft.isDemoMode }
+      : null,
   );
+  const [pendingDemoSwitch, setPendingDemoSwitch] = useState<number | null>(null);
   const [input, setInput] = useState<ShaadiSeatingInput>(
     initialDraft?.input ?? createBlankEvent(),
   );
@@ -141,7 +149,7 @@ export function App() {
       if (res.ok) {
         setLocalSavedAt(res.savedAt);
         setStorageError(null);
-        setSavedDraftName(input.event.name);
+        setSavedDraftInfo({ name: input.event.name, isDemoMode });
       } else {
         setStorageError(res.error);
       }
@@ -161,6 +169,7 @@ export function App() {
   }, [activeDrawer]);
 
   const handleLoadDemo = async (count: number) => {
+    setPendingDemoSwitch(null);
     setLoadingDemo(true);
     setApiError(null);
     setDraftNotice(null);
@@ -284,7 +293,7 @@ export function App() {
           </div>
         )}
         <EntryScreen
-          savedDraftName={savedDraftName}
+          savedDraft={savedDraftInfo}
           draftNotice={draftNotice}
           storageError={storageError}
           loading={loadingDemo}
@@ -305,7 +314,7 @@ export function App() {
           onDiscardDraft={() => {
             const res = clearStudioDraft();
             if (res.ok) {
-              setSavedDraftName(null);
+              setSavedDraftInfo(null);
               setOutput(null);
               setLocalSavedAt(null);
               setStorageError(null);
@@ -337,21 +346,56 @@ export function App() {
         onUpdateEvent={(patch) =>
           updateInput((prev) => ({ ...prev, event: { ...prev.event, ...patch } }))
         }
-        onLoadDemo={(n) => void handleLoadDemo(n)}
+        onLoadDemo={(n) => {
+          if (shouldConfirmStudioDemoSwitch(isDemoMode, input.guests.length, savedDraftInfo)) {
+            setPendingDemoSwitch(n);
+            return;
+          }
+          void handleLoadDemo(n);
+        }}
         onExitToEntry={() => {
           const saveRes = saveStudioDraft(input, output, isDemoMode, demoLabel);
           if (saveRes.ok) {
             setLocalSavedAt(saveRes.savedAt);
-            setSavedDraftName(input.event.name);
+            setSavedDraftInfo({ name: input.event.name, isDemoMode });
             setStorageError(null);
           } else {
             setStorageError(saveRes.error);
           }
+          setPendingDemoSwitch(null);
           setActiveDrawer('none');
           setInStudio(false);
         }}
         onSolve={() => void handleSolve()}
       />
+
+      {pendingDemoSwitch !== null && (
+        <section
+          className="resume-draft-banner"
+          role="alertdialog"
+          aria-label="Confirm switching to demo scenario"
+        >
+          <div>
+            <span className="entry-badge badge-demo">Protect Real Event Draft</span>
+            <p>
+              Switching to the <strong>{pendingDemoSwitch}-Guest Demo</strong> will replace your
+              current event <strong>{input.event.name}</strong> and its browser-local draft.
+            </p>
+          </div>
+          <div className="resume-actions">
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => void handleLoadDemo(pendingDemoSwitch)}
+            >
+              Replace Event with Demo
+            </button>
+            <button type="button" className="btn-ghost" onClick={() => setPendingDemoSwitch(null)}>
+              Keep Current Event
+            </button>
+          </div>
+        </section>
+      )}
 
       {apiError && (
         <div className="error-box" role="alert">

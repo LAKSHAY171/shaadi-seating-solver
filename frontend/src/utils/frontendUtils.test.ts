@@ -4,7 +4,14 @@ import { DEFAULT_LENS, getMatchingTableIds } from './lensFilter.ts';
 import { parseGuestsCsv } from './csvImport.ts';
 import { removeTableFromInput } from './eventMutations.ts';
 import { buildMovedAssignments, createAsyncOperationCoordinator, shouldAcceptSolveResult } from './seatingEdits.ts';
-import { clearStudioDraft, DRAFT_SCHEMA_VERSION, parseStudioDraft, saveStudioDraft } from './storage.ts';
+import {
+  clearStudioDraft,
+  DRAFT_SCHEMA_VERSION,
+  parseStudioDraft,
+  saveStudioDraft,
+  shouldConfirmEntryDraftReplacement,
+  shouldConfirmStudioDemoSwitch,
+} from './storage.ts';
 import type { ShaadiSeatingInput, ShaadiSeatingOutput } from '../types/seating.ts';
 
 function makeSampleInput(): ShaadiSeatingInput {
@@ -235,6 +242,130 @@ test('parseStudioDraft rejects corrupted JSON, wrong version, and incomplete dra
   );
   assert.ok(fullParsed);
   assert.equal(fullParsed.output?.status, 'OPTIMAL');
+
+  // Canonical schema bounds: capacity > 24, seats_required > 4, num_workers > 16, weight > 1000
+  const capOver = makeSampleInput();
+  capOver.tables[0].capacity = 25;
+  assert.equal(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: capOver, output: null })), null);
+
+  const seatsOver = makeSampleInput();
+  seatsOver.guests[0].seats_required = 5;
+  assert.equal(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: seatsOver, output: null })), null);
+
+  const workersOver = makeSampleInput();
+  workersOver.event.num_workers = 17;
+  assert.equal(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: workersOver, output: null })), null);
+
+  const weightOver = makeSampleInput();
+  weightOver.constraints.soft_weights.family_cohesion = 1001;
+  assert.equal(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: weightOver, output: null })), null);
+
+  const weightFloat = makeSampleInput();
+  weightFloat.constraints.soft_weights.family_cohesion = 10.5;
+  assert.equal(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: weightFloat, output: null })), null);
+
+  // Array limits: > 50 tables, > 400 guests
+  const tooManyTables = makeSampleInput();
+  tooManyTables.tables = Array.from({ length: 51 }, (_, i) => ({
+    table_id: `T${i + 1}`,
+    name: `Table ${i + 1}`,
+    capacity: 8,
+    zone: 'main_hall',
+    wheelchair_accessible: false,
+  }));
+  tooManyTables.guests.forEach((g) => {
+    g.pinned_table_id = null;
+  });
+  assert.equal(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: tooManyTables, output: null })), null);
+
+  const tooManyGuests = makeSampleInput();
+  tooManyGuests.guests = Array.from({ length: 401 }, (_, i) => ({
+    guest_id: `G${i + 1}`,
+    name: `Guest ${i + 1}`,
+    family_group: 'FA',
+    side: 'bride',
+  }));
+  assert.equal(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: tooManyGuests, output: null })), null);
+
+  // Unique IDs & reference integrity
+  const dupTable = makeSampleInput();
+  dupTable.tables.push({ ...dupTable.tables[0] });
+  assert.equal(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: dupTable, output: null })), null);
+
+  const dupGuest = makeSampleInput();
+  dupGuest.guests.push({ ...dupGuest.guests[0] });
+  assert.equal(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: dupGuest, output: null })), null);
+
+  const badPinRef = makeSampleInput();
+  badPinRef.guests[0].pinned_table_id = 'T_UNKNOWN';
+  assert.equal(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: badPinRef, output: null })), null);
+
+  const badConstraintRef = makeSampleInput();
+  badConstraintRef.constraints.must_separate.push({ constraint_id: 'c1', guest_a: 'G1', guest_b: 'G_UNKNOWN' });
+  assert.equal(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: badConstraintRef, output: null })), null);
+
+  const selfPair = makeSampleInput();
+  selfPair.constraints.must_together.push({ constraint_id: 'c1', guest_a: 'G1', guest_b: 'G1' });
+  assert.equal(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: selfPair, output: null })), null);
+
+  // Output event_id mismatch & status invariants
+  const wrongEventOut = makeOutput(['G1', 'G2'], ['G3']);
+  wrongEventOut.event_id = 'other_event';
+  assert.equal(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: makeSampleInput(), output: wrongEventOut })), null);
+
+  const strictWithViol = makeOutput(['G1', 'G2'], ['G3']);
+  strictWithViol.relaxation_applied = false;
+  strictWithViol.metrics.hard_violations = 1;
+  assert.equal(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: makeSampleInput(), output: strictWithViol })), null);
+
+  const relaxedNoViol = makeOutput(['G1', 'G2'], ['G3']);
+  relaxedNoViol.relaxation_applied = true;
+  relaxedNoViol.metrics.hard_violations = 0;
+  assert.equal(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: makeSampleInput(), output: relaxedNoViol })), null);
+
+  const badInfeasible = {
+    ...makeOutput(['G1', 'G2'], ['G3']),
+    status: 'INFEASIBLE',
+    assignments: [],
+    conflicts: [],
+    objective: null,
+    best_bound: null,
+    metrics: {
+      total_guests: 3, assigned_guests: 0, tables_used: 0,
+      hard_violations: null, total_soft_penalty: null,
+      baseline_hard_violations: null, baseline_total_soft_penalty: null,
+    },
+  };
+  assert.equal(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: makeSampleInput(), output: badInfeasible })), null);
+
+  const validInfeasible = {
+    ...badInfeasible,
+    conflicts: [{
+      conflict_id: 'c1',
+      constraint_ids: ['ms1'],
+      severity: 'hard',
+      category: 'CAPACITY_SHORTFALL',
+      description: 'Not enough seats',
+      involved_guest_ids: ['G1'],
+      suggested_relaxation: null,
+    }],
+  };
+  assert.ok(parseStudioDraft(JSON.stringify({ version: DRAFT_SCHEMA_VERSION, input: makeSampleInput(), output: validInfeasible })));
+});
+
+test('draft replacement guards protect saved real-event drafts from demo launches and switches', () => {
+  // Entry Screen
+  assert.equal(shouldConfirmEntryDraftReplacement(null, 'demo'), false);
+  assert.equal(shouldConfirmEntryDraftReplacement({ isDemoMode: true }, 'demo'), false);
+  assert.equal(shouldConfirmEntryDraftReplacement({ isDemoMode: false }, 'demo'), true);
+  assert.equal(shouldConfirmEntryDraftReplacement({ isDemoMode: true }, 'create'), true);
+  assert.equal(shouldConfirmEntryDraftReplacement({ isDemoMode: false }, 'csv'), true);
+
+  // Studio Top Bar demo switch
+  assert.equal(shouldConfirmStudioDemoSwitch(true, 10, { isDemoMode: true }), false);
+  assert.equal(shouldConfirmStudioDemoSwitch(false, 2, null), true);
+  assert.equal(shouldConfirmStudioDemoSwitch(false, 0, { isDemoMode: false }), true);
+  assert.equal(shouldConfirmStudioDemoSwitch(false, 0, null), false);
 });
 
 test('clearStudioDraft reports removal success and catches storage errors', () => {
