@@ -449,6 +449,59 @@ test('parseStudioDraft enforces additionalProperties:false, strict envelope, ass
   assert.ok(parsedZero);
   assert.equal(isCanonicalSolverInput(parsedZero.input), false);
   assert.equal(isCanonicalSolverInput(makeSampleInput()), true);
+
+  // 5. manualEdit persisted separately from original solver output without fabricating objective
+  const baseOut = makeOutput(['G1', 'G2'], ['G3']);
+  const editedAssignments = [
+    { ...baseOut.assignments[0], guest_ids: [], seats_used: 0 },
+    { ...baseOut.assignments[1], guest_ids: ['G3', 'G1', 'G2'], seats_used: 3 },
+  ];
+  const validManualEdit = {
+    assignments: editedAssignments,
+    validation: {
+      valid: true,
+      non_relaxable_valid: true,
+      error: null,
+      assigned_guests: 3,
+      tables_used: 1,
+      hard_violations: 0,
+      relaxable_hard_violations: 0,
+      total_soft_penalty: 10,
+      conflicts: [],
+      validation_summary: 'All non-relaxable and relaxable hard constraints satisfied.',
+    },
+    editedAt: '2026-12-18T12:05:00Z',
+  };
+  const parsedManual = parseStudioDraft(
+    wrap(makeSampleInput(), baseOut, { manualEdit: validManualEdit }),
+  );
+  assert.ok(parsedManual);
+  assert.equal(parsedManual.output?.status, 'OPTIMAL');
+  assert.equal(parsedManual.output?.objective, 0);
+  assert.equal(parsedManual.manualEdit?.validation.total_soft_penalty, 10);
+
+  // Reject manualEdit when output is null
+  assert.equal(
+    parseStudioDraft(wrap(makeSampleInput(), null, { manualEdit: validManualEdit })),
+    null,
+  );
+  // Reject manualEdit with unknown field or invalid timestamp
+  assert.equal(
+    parseStudioDraft(
+      wrap(makeSampleInput(), baseOut, {
+        manualEdit: { ...validManualEdit, editedAt: 'bad-ts' },
+      }),
+    ),
+    null,
+  );
+  assert.equal(
+    parseStudioDraft(
+      wrap(makeSampleInput(), baseOut, {
+        manualEdit: { ...validManualEdit, extra: 1 },
+      }),
+    ),
+    null,
+  );
 });
 
 test('draft replacement guards protect saved real-event drafts from demo launches and switches', () => {

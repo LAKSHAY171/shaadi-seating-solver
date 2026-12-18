@@ -1,4 +1,4 @@
-import type { ShaadiSeatingInput, ShaadiSeatingOutput } from '../types/seating';
+import type { ManualEditState, ShaadiSeatingInput, ShaadiSeatingOutput } from '../types/seating';
 
 export const DRAFT_STORAGE_KEY = 'shaadi_seating_studio_v1';
 export const DRAFT_SCHEMA_VERSION = '1.0.0';
@@ -16,6 +16,7 @@ export interface PersistedStudioState {
   savedAt: string;
   input: ShaadiSeatingInput;
   output: ShaadiSeatingOutput | null;
+  manualEdit?: ManualEditState | null;
   isDemoMode: boolean;
   demoLabel: string | null;
 }
@@ -46,7 +47,28 @@ export function shouldConfirmStudioDemoSwitch(
   return guestsCount > 0 || savedDraft?.isDemoMode === false;
 }
 
-const ENVELOPE_KEYS = new Set(['version', 'savedAt', 'input', 'output', 'isDemoMode', 'demoLabel']);
+const ENVELOPE_KEYS = new Set([
+  'version',
+  'savedAt',
+  'input',
+  'output',
+  'manualEdit',
+  'isDemoMode',
+  'demoLabel',
+]);
+const MANUAL_EDIT_KEYS = new Set(['assignments', 'validation', 'editedAt']);
+const MANUAL_VALIDATION_KEYS = new Set([
+  'valid',
+  'non_relaxable_valid',
+  'error',
+  'assigned_guests',
+  'tables_used',
+  'hard_violations',
+  'relaxable_hard_violations',
+  'total_soft_penalty',
+  'conflicts',
+  'validation_summary',
+]);
 const INPUT_KEYS = new Set(['schema_version', 'event', 'tables', 'guests', 'constraints']);
 const EVENT_KEYS = new Set([
   'event_id',
@@ -558,6 +580,61 @@ function isValidOutput(
   return true;
 }
 
+function isValidManualEdit(
+  me: unknown,
+  output: unknown,
+  tableMap: Map<string, ParsedTableMeta>,
+  guestMap: Map<string, ParsedGuestMeta>,
+): boolean {
+  if (me === null || me === undefined) return true;
+  if (!output || typeof output !== 'object') return false;
+  const outStatus = (output as Record<string, unknown>).status;
+  if (outStatus !== 'OPTIMAL' && outStatus !== 'FEASIBLE') return false;
+
+  if (typeof me !== 'object' || Array.isArray(me)) return false;
+  const obj = me as Record<string, unknown>;
+  if (!hasOnlyKeys(obj, MANUAL_EDIT_KEYS)) return false;
+  if (
+    typeof obj.editedAt !== 'string' ||
+    obj.editedAt.trim().length === 0 ||
+    !Number.isFinite(Date.parse(obj.editedAt)) ||
+    !Array.isArray(obj.assignments) ||
+    obj.assignments.length !== tableMap.size
+  ) {
+    return false;
+  }
+
+  const seenTables = new Set<string>();
+  const seenGuests = new Set<string>();
+  let tablesUsed = 0;
+  for (const a of obj.assignments) {
+    const res = isValidAssignment(a, tableMap, guestMap, seenTables, seenGuests);
+    if (!res.ok) return false;
+    if (res.usedTable) tablesUsed += 1;
+  }
+  if (seenTables.size !== tableMap.size || seenGuests.size !== guestMap.size) return false;
+
+  if (!obj.validation || typeof obj.validation !== 'object' || Array.isArray(obj.validation)) {
+    return false;
+  }
+  const val = obj.validation as Record<string, unknown>;
+  if (!hasOnlyKeys(val, MANUAL_VALIDATION_KEYS)) return false;
+  if (
+    val.valid !== true ||
+    val.error !== null ||
+    !isNonNegInt(val.hard_violations) ||
+    !isNonNegInt(val.total_soft_penalty) ||
+    !Array.isArray(val.conflicts) ||
+    !val.conflicts.every(isValidConflict)
+  ) {
+    return false;
+  }
+  if (val.assigned_guests !== undefined && val.assigned_guests !== seenGuests.size) return false;
+  if (val.tables_used !== undefined && val.tables_used !== tablesUsed) return false;
+
+  return true;
+}
+
 function validateInputStructure(
   inpRaw: unknown,
   requireGuestsForCanonical: boolean,
@@ -635,11 +712,23 @@ export function parseStudioDraft(raw: string | null): PersistedStudioState | nul
       return null;
     }
 
+    if (
+      !isValidManualEdit(
+        parsed.manualEdit ?? null,
+        parsed.output,
+        inputCheck.tableMap,
+        inputCheck.guestMap,
+      )
+    ) {
+      return null;
+    }
+
     return {
       version: DRAFT_SCHEMA_VERSION,
       savedAt: parsed.savedAt,
       input: parsed.input as ShaadiSeatingInput,
       output: parsed.output as ShaadiSeatingOutput | null,
+      manualEdit: (parsed.manualEdit as ManualEditState | null | undefined) ?? null,
       isDemoMode: parsed.isDemoMode,
       demoLabel: parsed.demoLabel,
     };
@@ -662,6 +751,7 @@ export function saveStudioDraft(
   isDemoMode: boolean,
   demoLabel: string | null,
   storageImpl?: Pick<Storage, 'setItem'>,
+  manualEdit: ManualEditState | null = null,
 ): SaveDraftResult {
   const savedAt = new Date().toISOString();
   try {
@@ -671,6 +761,7 @@ export function saveStudioDraft(
       savedAt,
       input,
       output,
+      manualEdit,
       isDemoMode,
       demoLabel,
     };

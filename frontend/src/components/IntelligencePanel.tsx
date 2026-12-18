@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type {
   GuestConfig,
+  ManualEditState,
   ManualValidationResult,
   PairConstraint,
   ShaadiSeatingOutput,
@@ -14,6 +15,7 @@ interface IntelligencePanelProps {
   guests: GuestConfig[];
   mustTogether: PairConstraint[];
   output: ShaadiSeatingOutput | null;
+  manualEdit: ManualEditState | null;
   selectedTableId: string;
   manualStatus: ManualValidationResult | null;
   validatingMove: boolean;
@@ -55,6 +57,7 @@ export function IntelligencePanel({
   guests,
   mustTogether,
   output,
+  manualEdit,
   selectedTableId,
   manualStatus,
   validatingMove,
@@ -70,6 +73,7 @@ export function IntelligencePanel({
   const unitMap = computeMergedUnits(guests, mustTogether);
 
   const effectiveAssignments: TableAssignment[] =
+    manualEdit?.assignments ??
     output?.assignments ??
     tables.map((t) => ({
       table_id: t.table_id,
@@ -80,11 +84,12 @@ export function IntelligencePanel({
       guest_ids: [],
     }));
 
+  const activeConflicts = manualEdit?.validation.conflicts ?? output?.conflicts ?? [];
   const selectedAssignment =
     effectiveAssignments.find((a) => a.table_id === selectedTableId) ?? effectiveAssignments[0] ?? null;
   const selectedCfg = selectedAssignment ? tableConfigMap.get(selectedAssignment.table_id) : undefined;
 
-  const conflictCount = output?.conflicts.length ?? 0;
+  const conflictCount = activeConflicts.length;
   const warningCount = output?.warnings.length ?? 0;
 
   return (
@@ -227,44 +232,88 @@ export function IntelligencePanel({
           ) : (
             <>
               <div className="status-explainer">
-                <span className={`status-pill status-${output.status.toLowerCase()}`}>
-                  {output.status}
-                </span>
-                <p>{explainStatus(output.status, output.relaxation_applied)}</p>
+                {manualEdit ? (
+                  <>
+                    <span className="status-pill status-feasible">
+                      Manually Edited · Not Solver-Optimal
+                    </span>
+                    <p>
+                      You manually reassigned guests after the solver ran. Non-relaxable hard
+                      constraints are satisfied, but this layout is <strong>not solver-optimal</strong>{' '}
+                      and has no active CP-SAT objective or bound. Original solver run was{' '}
+                      <strong>{output.status}</strong> (objective:{' '}
+                      {output.objective ?? '—'}, bound:{' '}
+                      {output.best_bound !== null ? output.best_bound.toFixed(0) : '—'}).
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <span className={`status-pill status-${output.status.toLowerCase()}`}>
+                      {output.status}
+                    </span>
+                    <p>{explainStatus(output.status, output.relaxation_applied)}</p>
+                  </>
+                )}
               </div>
 
               <div className="intel-metrics-grid">
                 <div className="intel-metric">
                   <span>Soft Penalty</span>
-                  <strong>{output.metrics.total_soft_penalty ?? '—'}</strong>
-                  <small>Baseline: {output.metrics.baseline_total_soft_penalty ?? 'N/A'}</small>
+                  <strong>
+                    {manualEdit
+                      ? (manualEdit.validation.total_soft_penalty ?? '—')
+                      : (output.metrics.total_soft_penalty ?? '—')}
+                  </strong>
+                  <small>
+                    {manualEdit
+                      ? `Original solver: ${output.metrics.total_soft_penalty ?? '—'}`
+                      : `Baseline: ${output.metrics.baseline_total_soft_penalty ?? 'N/A'}`}
+                  </small>
                 </div>
                 <div className="intel-metric">
-                  <span>Hard Violations</span>
-                  <strong>{output.metrics.hard_violations ?? '—'}</strong>
-                  <small>Baseline: {output.metrics.baseline_hard_violations ?? 'N/A'}</small>
+                  <span>Relaxable Violations</span>
+                  <strong>
+                    {manualEdit
+                      ? (manualEdit.validation.hard_violations ?? '—')
+                      : (output.metrics.hard_violations ?? '—')}
+                  </strong>
+                  <small>
+                    {manualEdit
+                      ? `Original solver: ${output.metrics.hard_violations ?? '—'}`
+                      : `Baseline: ${output.metrics.baseline_hard_violations ?? 'N/A'}`}
+                  </small>
                 </div>
                 <div className="intel-metric">
                   <span>Assigned</span>
                   <strong>
-                    {output.metrics.assigned_guests}/{output.metrics.total_guests}
+                    {manualEdit
+                      ? `${manualEdit.validation.assigned_guests ?? output.metrics.assigned_guests}/${output.metrics.total_guests}`
+                      : `${output.metrics.assigned_guests}/${output.metrics.total_guests}`}
                   </strong>
-                  <small>{output.metrics.tables_used} tables used</small>
+                  <small>
+                    {manualEdit
+                      ? `${manualEdit.validation.tables_used ?? output.metrics.tables_used} tables used`
+                      : `${output.metrics.tables_used} tables used`}
+                  </small>
                 </div>
                 <div className="intel-metric">
-                  <span>Solve Time</span>
-                  <strong>{output.solve_time_ms.toFixed(1)} ms</strong>
+                  <span>{manualEdit ? 'Solver Objective' : 'Solve Time'}</span>
+                  <strong>
+                    {manualEdit ? 'Superseded' : `${output.solve_time_ms.toFixed(1)} ms`}
+                  </strong>
                   <small>
-                    Bound: {output.best_bound !== null ? output.best_bound.toFixed(0) : '—'}
+                    {manualEdit
+                      ? `Original bound: ${output.best_bound !== null ? output.best_bound.toFixed(0) : '—'}`
+                      : `Bound: ${output.best_bound !== null ? output.best_bound.toFixed(0) : '—'}`}
                   </small>
                 </div>
               </div>
 
-              {output.conflicts.length > 0 && (
+              {activeConflicts.length > 0 && (
                 <div className="diag-group">
-                  <h3>Conflicts ({output.conflicts.length})</h3>
+                  <h3>Conflicts ({activeConflicts.length})</h3>
                   <ul className="diag-list">
-                    {output.conflicts.map((c) => {
+                    {activeConflicts.map((c) => {
                       const targetTable = effectiveAssignments.find((a) =>
                         c.involved_guest_ids.some((gid) => a.guest_ids.includes(gid)),
                       );

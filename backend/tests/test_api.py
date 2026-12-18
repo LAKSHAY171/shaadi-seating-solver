@@ -96,3 +96,53 @@ def test_merged_unit_movement_and_invalid_reference_edge_cases():
     broken["guests"] = [g for g in broken["guests"] if g["guest_id"] != "G7"]
     r_broken = client.post("/api/validate-assignment", json={"input": broken, "assignments": solved["assignments"]})
     assert r_broken.status_code == 400
+
+
+def test_malformed_manual_assignment_returns_422_not_500():
+    sample = client.get("/api/sample?guests=10").json()
+    malformed_cases = [
+        [{"table_id": "T1"}],  # missing required fields
+        [{"table_id": "T1", "table_name": "T1", "zone": "main_hall", "capacity": 4, "seats_used": -1, "guest_ids": []}],
+        [{"table_id": "T1", "table_name": "T1", "zone": "main_hall", "capacity": 0, "seats_used": 0, "guest_ids": []}],
+        [{"table_id": "T1", "table_name": "T1", "zone": "main_hall", "capacity": 4, "seats_used": 0, "guest_ids": "G1"}],
+        [{"table_id": "T1", "table_name": "T1", "zone": "main_hall", "capacity": 4, "seats_used": 0, "guest_ids": [], "extra": 1}],
+    ]
+    for bad_assignments in malformed_cases:
+        res = client.post("/api/validate-assignment", json={"input": sample, "assignments": bad_assignments})
+        assert res.status_code == 422
+
+
+def test_request_body_size_limit_returns_413(monkeypatch):
+    monkeypatch.setenv("SHAADI_MAX_BODY_BYTES", "256")
+    sample = client.get("/api/sample?guests=10").json()
+    res = client.post("/api/solve", json=sample)
+    assert res.status_code == 413
+    assert "exceeds maximum allowed size" in res.json()["detail"]
+
+
+def test_server_solve_cap_and_validation_semantics(monkeypatch):
+    monkeypatch.setenv("SHAADI_MAX_SOLVE_SECONDS", "15")
+    sample = client.get("/api/sample?guests=10").json()
+    sample["event"]["max_solve_seconds"] = 25
+    res = client.post("/api/solve", json=sample)
+    assert res.status_code == 200
+    solved = res.json()
+    assert solved["status"] == "OPTIMAL"
+
+    # Violate relaxable must_separate (G5, G6) by moving G5 from T2 to T3 -> valid=True, hard_violations=1
+    moved = copy.deepcopy(solved["assignments"])
+    t2 = next(a for a in moved if a["table_id"] == "T2")
+    t3 = next(a for a in moved if a["table_id"] == "T3")
+    t2["guest_ids"].remove("G5")
+    t2["seats_used"] -= 1
+    t3["guest_ids"].append("G5")
+    t3["seats_used"] += 1
+
+    r_val = client.post("/api/validate-assignment", json={"input": sample, "assignments": moved})
+    assert r_val.status_code == 200
+    body = r_val.json()
+    assert body["valid"] is True
+    assert body["non_relaxable_valid"] is True
+    assert body["hard_violations"] == 1
+    assert body["relaxable_hard_violations"] == 1
+    assert "relaxable hard constraint" in body["validation_summary"]
