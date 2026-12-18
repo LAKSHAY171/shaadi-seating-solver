@@ -52,10 +52,14 @@ All soft penalties are **non-negative integer terms**. The solver minimizes thei
 The CP-SAT objective must include **every** soft penalty, including constant penalties that do not require decision variables (such as an `avoid_together` pair inside the same merged unit).
 `metrics.total_soft_penalty` (and `metrics.baseline_total_soft_penalty`) is the **integer sum of all soft-constraint penalties independently recomputed by the validator** from the final assignment, **excluding** any big-$M$ relaxation penalty. Top-level `objective` preserves the raw CP-SAT objective, and `best_bound` records the solver's best objective bound (both `null` when no solution/bound exists).
 
-**Objective-to-Metric Equalities (Required Test Assertions):**
-- When `relaxation_applied == false`: `objective == total_soft_penalty`
-- When `relaxation_applied == true`: `objective == total_soft_penalty + M * hard_violations`
-*(where `hard_violations` is independently recomputed from the final assignment and counts violated relaxable hard constraint IDs).*
+**Objective-to-Metric Semantics (Required Test Assertions):**
+`total_soft_penalty` and `hard_violations` are independently recomputed from the final assignment, whereas the raw CP-SAT `objective` can include non-tight auxiliary variables (`used`, pair indicators, relaxation indicators, and occupancy variables) before optimality is proven. All constant soft penalties (such as in-unit `avoid_together`) are still included in the CP-SAT `objective`.
+- For `OPTIMAL`:
+  - `relaxation_applied == false`: `objective == total_soft_penalty`
+  - `relaxation_applied == true`: `objective == total_soft_penalty + M * hard_violations`
+- For `FEASIBLE`:
+  - `relaxation_applied == false`: `objective >= total_soft_penalty` *(do not assert equality)*
+  - `relaxation_applied == true`: `objective >= total_soft_penalty + M * hard_violations` *(do not assert equality)*
 
 ### Configurable Starting Weights (Initial Product Assumptions)
 
@@ -136,7 +140,7 @@ Disabled (`0`) by default in MVP so it does not conflict with family cohesion.
 ## 4. Relaxation & Big-$M$ Derivation
 
 Relaxation is controlled by `event.allow_relaxation` (boolean, default `true`):
-- When `allow_relaxation == false`: strict solving receives **100%** of the remaining solver budget; if strict returns `INFEASIBLE`, return `INFEASIBLE` immediately (`relaxation_applied = false`).
+- When `allow_relaxation == false`: strict solving receives **100%** of the remaining solver budget; if strict returns `INFEASIBLE`, return `INFEASIBLE` immediately (`relaxation_applied = false`) with `STRICT_INFEASIBLE` in `conflicts[]`.
 - When `allow_relaxation == true`:
   - If $|C_{\text{relaxable}}| = 0$, **skip** the relaxed phase and return strict `INFEASIBLE` with the appropriate conflict category (`STRICT_INFEASIBLE` or preflight category).
   - Otherwise, strict solving gets up to **60%** of the solver budget. If strict proves `INFEASIBLE`, relaxed solving receives **all remaining solver time** (so if strict finishes early, relaxed solving can receive more than 40%).
@@ -188,24 +192,24 @@ An independent validator recomputes all hard/soft violations from the final `ass
 5. Transitive merging of `party_id` and `must_together` into solver units $U$
 6. Merged unit $\text{seats}(u) > \max_{t \in T} \text{capacity}(t)$ → `INFEASIBLE` (preflight, `OVERSIZED_UNIT`)
 7. Merged unit with `wheelchair_required` having $\text{seats}(u) > \max_{t \in T_{\text{acc}}} \text{capacity}(t)$ (where $\max$ accessible capacity is defined as `0` if there are no accessible tables) → `INFEASIBLE` (preflight, `ACCESSIBILITY_SHORTFALL`)
-8. `must_separate` pair inside the same merged unit → `INVALID_INPUT`
+8. `must_separate` pair inside the same merged unit → `INVALID_INPUT` (`UNIT_CONTRADICTION`)
 9. **Pin-conflict classification (pins are never relaxed or moved):**
-   - Step-free unit pinned to a non-step-free table → `INVALID_INPUT`
-   - Contradictory `pinned_table_id` among members of the same merged unit → `INVALID_INPUT`
-   - Pin conflicting with a relaxable `hard_zone_preferences` → pass to solver (`hard_zone_preferences` may be relaxed if `relaxable=true`, or strict `INFEASIBLE` if `relaxable=false`)
+   - Step-free unit pinned to a non-step-free table → `INVALID_INPUT` (`PIN_CONTRADICTION`)
+   - Contradictory `pinned_table_id` among members of the same merged unit → `INVALID_INPUT` (`PIN_CONTRADICTION`)
+   - Pin conflicting with a relaxable `hard_zone_preferences` → pass to solver (`hard_zone_preferences` may be relaxed if `relaxable=true`, or strict `INFEASIBLE` with `STRICT_INFEASIBLE` if `relaxable=false`)
    - Two pinned units violating `must_separate` → pass to solver (`must_separate` may be relaxed)
-   - Pinned units collectively exceeding a table's capacity → `INFEASIBLE` (preflight)
-10. Total seat demand exceeding total table capacity → `INFEASIBLE` (preflight)
+   - Pinned units collectively exceeding a table's capacity → `INFEASIBLE` (preflight, `CAPACITY_SHORTFALL`)
+10. Total seat demand exceeding total table capacity → `INFEASIBLE` (preflight, `CAPACITY_SHORTFALL`)
 11. Step-free seat demand exceeding total accessible table capacity → `INFEASIBLE` (preflight, `ACCESSIBILITY_SHORTFALL`). *(Note: passing this check does not guarantee feasibility; packing constraints can still cause strict `INFEASIBLE`.)*
 12. Cheap separation-conflict checks only (e.g., $|T| < 2$ with any `must_separate`, or simple degree/triangle check where mutually separated units exceed $|T|$) → proves strict infeasibility (`SEPARATION_CONFLICT`):
-    - If `allow_relaxation == false` or $|C_{\text{relaxable}}| = 0$: return `INFEASIBLE` immediately with `SEPARATION_CONFLICT`.
-    - If `allow_relaxation == true` and $|C_{\text{relaxable}}| > 0$: **do not** return `INFEASIBLE` in preflight; skip the strict solve and proceed directly to the relaxed model (returning `OPTIMAL`/`FEASIBLE` if resolved, `INFEASIBLE` with `RELAXED_INFEASIBLE` if relaxed proves infeasible, or `UNKNOWN` with `STRICT_INFEASIBLE_RELAX_TIMEOUT` if relaxed times out).
+    - If `allow_relaxation == false`: return `INFEASIBLE` immediately with `SEPARATION_CONFLICT`.
+    - If `allow_relaxation == true`: **do not** return `INFEASIBLE` in preflight; skip the strict solve and proceed directly to the relaxed model (returning `OPTIMAL`/`FEASIBLE` if resolved, `INFEASIBLE` with `RELAXED_INFEASIBLE` if relaxed proves infeasible, or `UNKNOWN` with `STRICT_INFEASIBLE_RELAX_TIMEOUT` if relaxed times out).
     - *Do not attempt exhaustive maximum-clique computation; let CP-SAT handle general cases.*
 13. Self-pairs (`guest_a == guest_b`) in **any** constraint type → `INVALID_INPUT` (`SELF_PAIR`). Duplicate/reversed soft pairs are deduplicated at merged-unit level (in-unit soft pairs treated as constants; relaxable `must_separate` constraints are NOT deduplicated).
 14. Unavoidable soft penalties (e.g., `keep_together` + `must_separate` on same pair → `KEEP_SEPARATE_CONFLICT`, `avoid_together` inside one merged unit → `AVOID_IN_UNIT`, VIP demand exceeding `stage_front` capacity → `VIP_OVER_STAGE_CAPACITY`, or general unavoidable penalty → `UNAVOIDABLE_SOFT_PENALTY`) → emitted in `warnings[]` (`code`, `message`, `constraint_ids`, `guest_ids`).
 15. Pair-count limits (never silently truncate):
-    - Explicit soft pairs (`keep_together` + `avoid_together`) $> 2{,}000$ → `INVALID_INPUT`
-    - Total pair constraints (`must_together` + `must_separate` + `keep_together` + `avoid_together`) $> 5{,}000$ → `INVALID_INPUT`
+    - Explicit soft pairs (`keep_together` + `avoid_together`) $> 2{,}000$ → `INVALID_INPUT` (`PAIR_LIMIT_EXCEEDED`)
+    - Total pair constraints (`must_together` + `must_separate` + `keep_together` + `avoid_together`) $> 5{,}000$ → `INVALID_INPUT` (`PAIR_LIMIT_EXCEEDED`)
 16. Overflow safety assertion: `maximum_objective < 2**62` → `INVALID_INPUT` (`OBJECTIVE_OVERFLOW`) if violated.
 
 ---
@@ -266,5 +270,5 @@ An independent validator recomputes all hard/soft violations from the final `ass
 - **(c) Add `must_separate(G7, G8)`:** Strict solve returns `status = "OPTIMAL"`, `relaxation_applied = false`, `hard_violations = 0`, `total_soft_penalty = 18` (`keep_together` penalty `8` + `FD` split penalty `10`), 4 equivalent optimal arrangements, plus `KEEP_SEPARATE_CONFLICT` in `warnings[]`.
 - **(d) Add `must_separate(G1, G4)` and `hard_zone_preferences(G1, ["main_hall"])` with `T1` (`main_hall`, step-free), `T2` (`exit_near`, non-step-free), `T3` (`quiet_corner`, non-step-free):**
   - Bounds: $B_{\text{fam}} = 10 \times (1+1+1+1) = 40$, $B_{\text{keep}} = 8$, all others `0` → $B_{\text{soft}} = 48$, $M = 1 + 48 = 49$.
-  - With `allow_relaxation = false`: strict solve returns `status = "INFEASIBLE"`, `relaxation_applied = false`, `assignments = []`, `objective = null`, `best_bound = null`, `hard_violations = null`, `total_soft_penalty = null`.
+  - With `allow_relaxation = false`: strict solve returns `status = "INFEASIBLE"`, `relaxation_applied = false`, `assignments = []`, `objective = null`, `best_bound = null`, `hard_violations = null`, `total_soft_penalty = null`, `baseline_hard_violations = null`, `baseline_total_soft_penalty = null`, and `conflicts[]` reports `STRICT_INFEASIBLE`.
   - With `allow_relaxation = true`: strict solve is `INFEASIBLE`; relaxed solve returns `status = "OPTIMAL"`, `relaxation_applied = true`, `objective = 49`, `hard_violations = 1`, `total_soft_penalty = 0`, `must_separate(G1, G4)` reported in `conflicts[]` (`RELAXED_CONSTRAINT`), and **4 optimal arrangements** (`(FB@T2, FC@T3)` or `(FC@T2, FB@T3)` × `(FD@T2 or FD@T3)` with `P1 + G4` at `T1`).

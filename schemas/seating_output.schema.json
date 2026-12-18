@@ -188,12 +188,15 @@
         "properties": {
           "relaxation_applied": { "const": false },
           "assignments": { "maxItems": 0 },
+          "conflicts": { "minItems": 1 },
           "objective": { "type": "null" },
           "best_bound": { "type": "null" },
           "metrics": {
             "properties": {
               "hard_violations": { "type": "null" },
               "total_soft_penalty": { "type": "null" },
+              "baseline_hard_violations": { "type": "null" },
+              "baseline_total_soft_penalty": { "type": "null" },
               "assigned_guests": { "const": 0 },
               "tables_used": { "const": 0 }
             }
@@ -217,19 +220,41 @@
               "total_soft_penalty": { "type": "integer" }
             }
           }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "status": { "const": "INVALID_INPUT" }
-        }
-      },
-      "then": {
-        "properties": {
-          "conflicts": { "minItems": 1 }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "relaxation_applied": { "const": false }
+              }
+            },
+            "then": {
+              "properties": {
+                "metrics": {
+                  "properties": {
+                    "hard_violations": { "const": 0 }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "relaxation_applied": { "const": true }
+              }
+            },
+            "then": {
+              "properties": {
+                "metrics": {
+                  "properties": {
+                    "hard_violations": { "type": "integer", "minimum": 1 }
+                  }
+                }
+              }
+            }
+          }
+        ]
       }
     }
   ]
