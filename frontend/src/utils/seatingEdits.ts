@@ -5,6 +5,61 @@ export type MoveBuildResult =
   | { ok: true; nextAssignments: TableAssignment[] }
   | { ok: false; error: string };
 
+/** Guard against stale async solve/validation responses when input or newer operations changed mid-flight. */
+export function shouldAcceptSolveResult(requestVersion: number, currentVersion: number): boolean {
+  return requestVersion === currentVersion;
+}
+
+export type AsyncOpKind = 'none' | 'solve' | 'validate';
+
+export interface AsyncOperationCoordinator {
+  begin: (kind: Exclude<AsyncOpKind, 'none'>) => number | null;
+  invalidate: () => number;
+  finish: (kind: Exclude<AsyncOpKind, 'none'>, token: number) => boolean;
+  shouldAccept: (token: number) => boolean;
+  getInFlight: () => AsyncOpKind;
+  getVersion: () => number;
+}
+
+/**
+ * Coordinates mutually exclusive solve and manual-validation operations while also
+ * issuing monotonic tokens so any stale async completion is discarded.
+ */
+export function createAsyncOperationCoordinator(): AsyncOperationCoordinator {
+  let version = 0;
+  let inFlight: AsyncOpKind = 'none';
+
+  return {
+    begin(kind) {
+      if (inFlight !== 'none') return null;
+      inFlight = kind;
+      version += 1;
+      return version;
+    },
+    invalidate() {
+      version += 1;
+      inFlight = 'none';
+      return version;
+    },
+    finish(kind, token) {
+      if (inFlight === kind && version === token) {
+        inFlight = 'none';
+        return true;
+      }
+      return false;
+    },
+    shouldAccept(token) {
+      return token === version;
+    },
+    getInFlight() {
+      return inFlight;
+    },
+    getVersion() {
+      return version;
+    },
+  };
+}
+
 /**
  * Build an immutable nextAssignments array for moving a guest's entire merged unit.
  * Rejects locally if source/destination tables are missing or if the unit is split/missing.

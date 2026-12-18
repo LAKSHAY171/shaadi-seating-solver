@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { fetchSampleEvent, solveSeating, validateManualAssignment } from './api/client';
-import { EventHeader } from './components/EventHeader';
+import { EntryScreen } from './components/EntryScreen';
 import { GuestsPanel } from './components/GuestsPanel';
-import { SeatingPlanView } from './components/SeatingPlanView';
+import { IntelligencePanel } from './components/IntelligencePanel';
+import { StudioTopBar, type StudioDrawer } from './components/StudioTopBar';
 import { TablesConstraintsPanel } from './components/TablesConstraintsPanel';
-import { removeTableFromInput } from './utils/eventMutations';
-import { buildMovedAssignments } from './utils/seatingEdits';
+import { VenueBlueprint } from './components/VenueBlueprint';
 import type {
   GuestConfig,
   ManualValidationResult,
@@ -15,8 +15,15 @@ import type {
   TableConfig,
   Zone,
 } from './types/seating';
-
-type TabKey = 'guests' | 'tables' | 'plan';
+import { removeTableFromInput } from './utils/eventMutations';
+import { DEFAULT_LENS, type LensFilterState } from './utils/lensFilter';
+import { buildMovedAssignments, createAsyncOperationCoordinator } from './utils/seatingEdits';
+import {
+  clearStudioDraft,
+  loadStudioDraft,
+  saveStudioDraft,
+  shouldConfirmStudioDemoSwitch,
+} from './utils/storage';
 
 const DEFAULT_WEIGHTS: SoftWeights = {
   family_cohesion: 10,
@@ -34,7 +41,7 @@ function createBlankEvent(): ShaadiSeatingInput {
     schema_version: '1.0.0',
     event: {
       event_id: `shaadi-${Date.now()}`,
-      name: 'New Wedding Reception',
+      name: 'My Wedding Reception',
       max_solve_seconds: 15,
       random_seed: 42,
       num_workers: 1,
@@ -50,7 +57,14 @@ function createBlankEvent(): ShaadiSeatingInput {
       },
       {
         table_id: 'T2',
-        name: 'Main Hall 1',
+        name: 'Main Hall Left',
+        capacity: 8,
+        zone: 'main_hall',
+        wheelchair_accessible: false,
+      },
+      {
+        table_id: 'T3',
+        name: 'Main Hall Right',
         capacity: 8,
         zone: 'main_hall',
         wheelchair_accessible: false,
@@ -69,61 +83,165 @@ function createBlankEvent(): ShaadiSeatingInput {
   };
 }
 
+function normalizeSample(sample: ShaadiSeatingInput): ShaadiSeatingInput {
+  return {
+    ...sample,
+    constraints: {
+      must_together: sample.constraints.must_together ?? [],
+      must_separate: sample.constraints.must_separate ?? [],
+      keep_together: sample.constraints.keep_together ?? [],
+      avoid_together: sample.constraints.avoid_together ?? [],
+      hard_zone_preferences: sample.constraints.hard_zone_preferences ?? [],
+      soft_zone_preferences: sample.constraints.soft_zone_preferences ?? [],
+      soft_weights: { ...DEFAULT_WEIGHTS, ...(sample.constraints.soft_weights ?? {}) },
+    },
+  };
+}
+
 export function App() {
-  const [input, setInput] = useState<ShaadiSeatingInput>(createBlankEvent);
-  const [output, setOutput] = useState<ShaadiSeatingOutput | null>(null);
-  const [activeTab, setActiveTab] = useState<TabKey>('guests');
+  const initialDraft = loadStudioDraft();
+  const [inStudio, setInStudio] = useState<boolean>(initialDraft !== null);
+  const [savedDraftInfo, setSavedDraftInfo] = useState<{ name: string; isDemoMode: boolean } | null>(
+    initialDraft
+      ? { name: initialDraft.input.event.name, isDemoMode: initialDraft.isDemoMode }
+      : null,
+  );
+  const [pendingDemoSwitch, setPendingDemoSwitch] = useState<number | null>(null);
+  const [input, setInput] = useState<ShaadiSeatingInput>(
+    initialDraft?.input ?? createBlankEvent(),
+  );
+  const [output, setOutput] = useState<ShaadiSeatingOutput | null>(initialDraft?.output ?? null);
+  const [isDemoMode, setIsDemoMode] = useState<boolean>(initialDraft?.isDemoMode ?? false);
+  const [demoLabel, setDemoLabel] = useState<string | null>(initialDraft?.demoLabel ?? null);
+  const [localSavedAt, setLocalSavedAt] = useState<string | null>(initialDraft?.savedAt ?? null);
+  const [storageError, setStorageError] = useState<string | null>(null);
+  const [draftNotice, setDraftNotice] = useState<string | null>(null);
+
+  const [activeDrawer, setActiveDrawer] = useState<StudioDrawer>('none');
+  const [selectedTableId, setSelectedTableId] = useState<string>(
+    initialDraft?.input.tables[0]?.table_id ?? 'T1',
+  );
+  const [lens, setLens] = useState<LensFilterState>(DEFAULT_LENS);
+
+  const [loadingDemo, setLoadingDemo] = useState(false);
   const [solving, setSolving] = useState(false);
   const [validatingMove, setValidatingMove] = useState(false);
   const [manualStatus, setManualStatus] = useState<ManualValidationResult | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
 
-  const loadSample = async (count: number) => {
+  // Coordinates mutually exclusive solve/validation runs and discards stale responses
+  const opCoordinatorRef = useRef(createAsyncOperationCoordinator());
+  const drawerRef = useRef<HTMLDialogElement>(null);
+  const pointerDownOutsideRef = useRef(false);
+
+  const updateInput = (
+    updater: ShaadiSeatingInput | ((prev: ShaadiSeatingInput) => ShaadiSeatingInput),
+  ) => {
+    opCoordinatorRef.current.invalidate();
+    setInput(updater);
+  };
+
+  // Debounced localStorage autosave (400ms)
+  useEffect(() => {
+    if (!inStudio) return;
+    const timer = window.setTimeout(() => {
+      const res = saveStudioDraft(input, output, isDemoMode, demoLabel);
+      if (res.ok) {
+        setLocalSavedAt(res.savedAt);
+        setStorageError(null);
+        setSavedDraftInfo({ name: input.event.name, isDemoMode });
+      } else {
+        setStorageError(res.error);
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [inStudio, input, output, isDemoMode, demoLabel]);
+
+  // Sync native <dialog> slide-over drawer with activeDrawer state
+  useEffect(() => {
+    const dlg = drawerRef.current;
+    if (!dlg) return;
+    if (activeDrawer !== 'none') {
+      if (!dlg.open) dlg.showModal();
+    } else if (dlg.open) {
+      dlg.close();
+    }
+  }, [activeDrawer]);
+
+  const handleLoadDemo = async (count: number) => {
+    setPendingDemoSwitch(null);
+    setLoadingDemo(true);
     setApiError(null);
+    setDraftNotice(null);
     try {
-      const sample = await fetchSampleEvent(count);
-      setInput({
-        ...sample,
-        constraints: {
-          must_together: sample.constraints.must_together ?? [],
-          must_separate: sample.constraints.must_separate ?? [],
-          keep_together: sample.constraints.keep_together ?? [],
-          avoid_together: sample.constraints.avoid_together ?? [],
-          hard_zone_preferences: sample.constraints.hard_zone_preferences ?? [],
-          soft_zone_preferences: sample.constraints.soft_zone_preferences ?? [],
-          soft_weights: { ...DEFAULT_WEIGHTS, ...(sample.constraints.soft_weights ?? {}) },
-        },
-      });
+      const sample = normalizeSample(await fetchSampleEvent(count));
+      updateInput(sample);
       setOutput(null);
       setManualStatus(null);
+      setIsDemoMode(true);
+      setDemoLabel(`${count} Guests`);
+      setSelectedTableId(sample.tables[0]?.table_id ?? '');
+      setLens(DEFAULT_LENS);
+      setActiveDrawer('none');
+      setInStudio(true);
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Failed to load sample.');
+      setApiError(err instanceof Error ? err.message : 'Failed to load demo scenario.');
+    } finally {
+      setLoadingDemo(false);
     }
   };
 
-  useEffect(() => {
-    void loadSample(10);
-  }, []);
+  const handleCreateEvent = (openGuestsDrawer = true) => {
+    const blank = createBlankEvent();
+    updateInput(blank);
+    setOutput(null);
+    setManualStatus(null);
+    setDraftNotice(null);
+    setIsDemoMode(false);
+    setDemoLabel(null);
+    setSelectedTableId(blank.tables[0]?.table_id ?? '');
+    setLens(DEFAULT_LENS);
+    setActiveDrawer(openGuestsDrawer ? 'guests' : 'none');
+    setInStudio(true);
+  };
 
   const handleSolve = async () => {
+    const token = opCoordinatorRef.current.begin('solve');
+    if (token === null) return;
     setSolving(true);
     setApiError(null);
     setManualStatus(null);
     try {
       const res = await solveSeating(input);
+      if (!opCoordinatorRef.current.shouldAccept(token)) {
+        setApiError('Event changed while solving; stale solver result was discarded.');
+        return;
+      }
       setOutput(res);
-      setActiveTab('plan');
+      setActiveDrawer('none');
+      if (res.assignments.length > 0) {
+        setSelectedTableId((prev) =>
+          res.assignments.some((a) => a.table_id === prev) ? prev : res.assignments[0].table_id,
+        );
+      }
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Solve request failed.');
+      if (opCoordinatorRef.current.shouldAccept(token)) {
+        setApiError(err instanceof Error ? err.message : 'Solve request failed.');
+      }
     } finally {
+      opCoordinatorRef.current.finish('solve', token);
       setSolving(false);
     }
   };
 
   const handleMoveGuestOrUnit = async (guestId: string, fromTableId: string, toTableId: string) => {
     if (!output || fromTableId === toTableId) return;
+    const token = opCoordinatorRef.current.begin('validate');
+    if (token === null) return;
+
     const moveRes = buildMovedAssignments(output, input, guestId, fromTableId, toTableId);
     if (!moveRes.ok) {
+      opCoordinatorRef.current.finish('validate', token);
       setManualStatus({
         valid: false,
         error: moveRes.error,
@@ -138,6 +256,9 @@ export function App() {
     setApiError(null);
     try {
       const validation = await validateManualAssignment(input, moveRes.nextAssignments);
+      if (!opCoordinatorRef.current.shouldAccept(token)) {
+        return;
+      }
       setManualStatus(validation);
       if (validation.valid) {
         setOutput({
@@ -154,218 +275,355 @@ export function App() {
         });
       }
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Validation request failed.');
+      if (opCoordinatorRef.current.shouldAccept(token)) {
+        setApiError(err instanceof Error ? err.message : 'Validation request failed.');
+      }
     } finally {
+      opCoordinatorRef.current.finish('validate', token);
       setValidatingMove(false);
     }
   };
 
+  if (!inStudio) {
+    return (
+      <div className="app-shell">
+        {apiError && (
+          <div className="error-box" role="alert">
+            {apiError}
+          </div>
+        )}
+        <EntryScreen
+          savedDraft={savedDraftInfo}
+          draftNotice={draftNotice}
+          storageError={storageError}
+          loading={loadingDemo}
+          onResumeDraft={() => {
+            const latest = loadStudioDraft();
+            if (latest) {
+              updateInput(latest.input);
+              setOutput(latest.output);
+              setIsDemoMode(latest.isDemoMode);
+              setDemoLabel(latest.demoLabel);
+              setLocalSavedAt(latest.savedAt);
+              setSelectedTableId(latest.input.tables[0]?.table_id ?? 'T1');
+            }
+            setDraftNotice(null);
+            setStorageError(null);
+            setInStudio(true);
+          }}
+          onDiscardDraft={() => {
+            const res = clearStudioDraft();
+            if (res.ok) {
+              setSavedDraftInfo(null);
+              setOutput(null);
+              setLocalSavedAt(null);
+              setStorageError(null);
+              setDraftNotice('Browser-local draft discarded.');
+            } else {
+              setStorageError(res.error);
+              setDraftNotice(null);
+            }
+          }}
+          onCreateEvent={() => handleCreateEvent(true)}
+          onImportCsv={() => handleCreateEvent(true)}
+          onExploreDemo={(n) => void handleLoadDemo(n)}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="app-shell">
-      <EventHeader
+      <StudioTopBar
         input={input}
+        output={output}
+        isDemoMode={isDemoMode}
+        demoLabel={demoLabel}
+        activeDrawer={activeDrawer}
         solving={solving}
-        onUpdateEvent={(patch) => setInput((prev) => ({ ...prev, event: { ...prev.event, ...patch } }))}
-        onLoadSample={(n) => void loadSample(n)}
-        onCreateNewEvent={() => {
-          setInput(createBlankEvent());
-          setOutput(null);
-          setManualStatus(null);
-          setActiveTab('guests');
+        busy={validatingMove}
+        onToggleDrawer={setActiveDrawer}
+        onUpdateEvent={(patch) =>
+          updateInput((prev) => ({ ...prev, event: { ...prev.event, ...patch } }))
+        }
+        onLoadDemo={(n) => {
+          if (shouldConfirmStudioDemoSwitch(isDemoMode, input.guests.length, savedDraftInfo)) {
+            setPendingDemoSwitch(n);
+            return;
+          }
+          void handleLoadDemo(n);
+        }}
+        onExitToEntry={() => {
+          const saveRes = saveStudioDraft(input, output, isDemoMode, demoLabel);
+          if (saveRes.ok) {
+            setLocalSavedAt(saveRes.savedAt);
+            setSavedDraftInfo({ name: input.event.name, isDemoMode });
+            setStorageError(null);
+          } else {
+            setStorageError(saveRes.error);
+          }
+          setPendingDemoSwitch(null);
+          setActiveDrawer('none');
+          setInStudio(false);
         }}
         onSolve={() => void handleSolve()}
       />
 
+      {pendingDemoSwitch !== null && (
+        <section
+          className="resume-draft-banner"
+          role="alertdialog"
+          aria-label="Confirm switching to demo scenario"
+        >
+          <div>
+            <span className="entry-badge badge-demo">Protect Real Event Draft</span>
+            <p>
+              Switching to the <strong>{pendingDemoSwitch}-Guest Demo</strong> will replace your
+              current event <strong>{input.event.name}</strong> and its browser-local draft.
+            </p>
+          </div>
+          <div className="resume-actions">
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => void handleLoadDemo(pendingDemoSwitch)}
+            >
+              Replace Event with Demo
+            </button>
+            <button type="button" className="btn-ghost" onClick={() => setPendingDemoSwitch(null)}>
+              Keep Current Event
+            </button>
+          </div>
+        </section>
+      )}
+
       {apiError && (
-        <div className="error-box global-error" role="alert">
+        <div className="error-box" role="alert">
           {apiError}
         </div>
       )}
 
-      <nav className="tabs-bar" role="tablist" aria-label="Workspace sections">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'guests'}
-          className="tab-btn"
-          onClick={() => setActiveTab('guests')}
-        >
-          1. Guests &amp; CSV ({input.guests.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'tables'}
-          className="tab-btn"
-          onClick={() => setActiveTab('tables')}
-        >
-          2. Tables &amp; Constraints ({input.tables.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'plan'}
-          className="tab-btn"
-          onClick={() => setActiveTab('plan')}
-        >
-          3. Seating Plan {output ? `(${output.status})` : ''}
-        </button>
-      </nav>
+      {/* Real Responsive Slide-Over Drawer (Desktop) / Bottom Sheet (Mobile) */}
+      <dialog
+        ref={drawerRef}
+        aria-labelledby="setup-drawer-title"
+        className="slideover-dialog"
+        onClose={() => setActiveDrawer('none')}
+        onPointerDown={(e) => {
+          const dlg = drawerRef.current;
+          if (!dlg) return;
+          const r = dlg.getBoundingClientRect();
+          pointerDownOutsideRef.current =
+            e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+        }}
+        onPointerUp={(e) => {
+          const dlg = drawerRef.current;
+          if (!dlg || !pointerDownOutsideRef.current) return;
+          const r = dlg.getBoundingClientRect();
+          const upOutside =
+            e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+          if (upOutside) setActiveDrawer('none');
+        }}
+      >
+        <div className="drawer-bar">
+          <h2 id="setup-drawer-title">
+            {activeDrawer === 'guests'
+              ? 'Guests & CSV Import'
+              : 'Tables, Constraints & Objective Weights'}
+          </h2>
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            onClick={() => setActiveDrawer('none')}
+          >
+            Done &amp; Return to Venue
+          </button>
+        </div>
 
-      <main className="main-content">
-        {activeTab === 'guests' && (
-          <GuestsPanel
-            guests={input.guests}
-            tables={input.tables}
-            onAddGuest={(g: GuestConfig) =>
-              setInput((prev) => ({ ...prev, guests: [...prev.guests, g] }))
-            }
-            onRemoveGuest={(gid) => {
-              setInput((prev) => ({
-                ...prev,
-                guests: prev.guests.filter((g) => g.guest_id !== gid),
-                constraints: {
-                  ...prev.constraints,
-                  must_together: prev.constraints.must_together.filter(
-                    (c) => c.guest_a !== gid && c.guest_b !== gid,
-                  ),
-                  must_separate: prev.constraints.must_separate.filter(
-                    (c) => c.guest_a !== gid && c.guest_b !== gid,
-                  ),
-                  keep_together: prev.constraints.keep_together.filter(
-                    (c) => c.guest_a !== gid && c.guest_b !== gid,
-                  ),
-                  avoid_together: prev.constraints.avoid_together.filter(
-                    (c) => c.guest_a !== gid && c.guest_b !== gid,
-                  ),
-                  hard_zone_preferences: prev.constraints.hard_zone_preferences.filter(
-                    (c) => c.guest_id !== gid,
-                  ),
-                  soft_zone_preferences: prev.constraints.soft_zone_preferences.filter(
-                    (c) => c.guest_id !== gid,
-                  ),
-                },
-              }));
-              setOutput(null);
-              setManualStatus(null);
-            }}
-            onImportGuests={(imported, replace) =>
-              setInput((prev) => {
-                if (replace) return { ...prev, guests: imported };
-                const existing = new Set(prev.guests.map((g) => g.guest_id));
-                const merged = [...prev.guests, ...imported.filter((g) => !existing.has(g.guest_id))];
-                return { ...prev, guests: merged };
-              })
-            }
-          />
-        )}
+        <div className="drawer-scroll-body">
+          {activeDrawer === 'guests' && (
+            <GuestsPanel
+              guests={input.guests}
+              tables={input.tables}
+              onAddGuest={(g: GuestConfig) => {
+                updateInput((prev) => ({ ...prev, guests: [...prev.guests, g] }));
+                setOutput(null);
+                setManualStatus(null);
+              }}
+              onRemoveGuest={(gid) => {
+                updateInput((prev) => ({
+                  ...prev,
+                  guests: prev.guests.filter((g) => g.guest_id !== gid),
+                  constraints: {
+                    ...prev.constraints,
+                    must_together: prev.constraints.must_together.filter(
+                      (c) => c.guest_a !== gid && c.guest_b !== gid,
+                    ),
+                    must_separate: prev.constraints.must_separate.filter(
+                      (c) => c.guest_a !== gid && c.guest_b !== gid,
+                    ),
+                    keep_together: prev.constraints.keep_together.filter(
+                      (c) => c.guest_a !== gid && c.guest_b !== gid,
+                    ),
+                    avoid_together: prev.constraints.avoid_together.filter(
+                      (c) => c.guest_a !== gid && c.guest_b !== gid,
+                    ),
+                    hard_zone_preferences: prev.constraints.hard_zone_preferences.filter(
+                      (c) => c.guest_id !== gid,
+                    ),
+                    soft_zone_preferences: prev.constraints.soft_zone_preferences.filter(
+                      (c) => c.guest_id !== gid,
+                    ),
+                  },
+                }));
+                setOutput(null);
+                setManualStatus(null);
+              }}
+              onImportGuests={(imported, replace) => {
+                updateInput((prev) => {
+                  if (replace) return { ...prev, guests: imported };
+                  const existing = new Set(prev.guests.map((g) => g.guest_id));
+                  return {
+                    ...prev,
+                    guests: [...prev.guests, ...imported.filter((g) => !existing.has(g.guest_id))],
+                  };
+                });
+                setOutput(null);
+                setManualStatus(null);
+              }}
+            />
+          )}
 
-        {activeTab === 'tables' && (
-          <TablesConstraintsPanel
-            tables={input.tables}
-            guests={input.guests}
-            constraints={input.constraints}
-            onAddTable={(t: TableConfig) => {
-              setInput((prev) => ({ ...prev, tables: [...prev.tables, t] }));
-              setOutput(null);
-              setManualStatus(null);
-            }}
-            onRemoveTable={(tid) => {
-              const res = removeTableFromInput(input, tid);
-              if (!res.ok) {
-                setApiError(res.error);
-                return;
-              }
-              setApiError(null);
-              setInput(res.nextInput);
-              setOutput(null);
-              setManualStatus(null);
-            }}
-            onToggleTableAccessible={(tid) => {
-              setInput((prev) => ({
-                ...prev,
-                tables: prev.tables.map((t) =>
-                  t.table_id === tid ? { ...t, wheelchair_accessible: !t.wheelchair_accessible } : t,
-                ),
-              }));
-              setOutput(null);
-              setManualStatus(null);
-            }}
-            onAddPairConstraint={(type, guestA, guestB, weight) =>
-              setInput((prev) => ({
-                ...prev,
-                constraints: {
-                  ...prev.constraints,
-                  [type]: [
-                    ...prev.constraints[type],
-                    {
-                      constraint_id: `${type}_${Date.now()}`,
-                      guest_a: guestA,
-                      guest_b: guestB,
-                      ...(weight !== undefined ? { weight } : {}),
-                    },
-                  ],
-                },
-              }))
-            }
-            onRemovePairConstraint={(type, cid) =>
-              setInput((prev) => ({
-                ...prev,
-                constraints: {
-                  ...prev.constraints,
-                  [type]: prev.constraints[type].filter((c) => c.constraint_id !== cid),
-                },
-              }))
-            }
-            onAddZoneConstraint={(kind, guestId, zones: Zone[], relaxable) =>
-              setInput((prev) => ({
-                ...prev,
-                constraints: {
-                  ...prev.constraints,
-                  [kind]: [
-                    ...prev.constraints[kind],
-                    {
-                      constraint_id: `${kind}_${Date.now()}`,
-                      guest_id: guestId,
-                      preferred_zones: zones,
-                      ...(kind === 'hard_zone_preferences' ? { relaxable } : {}),
-                    },
-                  ],
-                },
-              }))
-            }
-            onRemoveZoneConstraint={(kind, cid) =>
-              setInput((prev) => ({
-                ...prev,
-                constraints: {
-                  ...prev.constraints,
-                  [kind]: prev.constraints[kind].filter((c) => c.constraint_id !== cid),
-                },
-              }))
-            }
-            onUpdateWeights={(patch) =>
-              setInput((prev) => ({
-                ...prev,
-                constraints: {
-                  ...prev.constraints,
-                  soft_weights: { ...prev.constraints.soft_weights, ...patch },
-                },
-              }))
-            }
-          />
-        )}
+          {activeDrawer === 'tables' && (
+            <TablesConstraintsPanel
+              tables={input.tables}
+              guests={input.guests}
+              constraints={input.constraints}
+              onAddTable={(t: TableConfig) => {
+                updateInput((prev) => ({ ...prev, tables: [...prev.tables, t] }));
+                setOutput(null);
+                setManualStatus(null);
+              }}
+              onRemoveTable={(tid) => {
+                const res = removeTableFromInput(input, tid);
+                if (!res.ok) {
+                  setApiError(res.error);
+                  return;
+                }
+                setApiError(null);
+                updateInput(res.nextInput);
+                setOutput(null);
+                setManualStatus(null);
+              }}
+              onToggleTableAccessible={(tid) => {
+                updateInput((prev) => ({
+                  ...prev,
+                  tables: prev.tables.map((t) =>
+                    t.table_id === tid
+                      ? { ...t, wheelchair_accessible: !t.wheelchair_accessible }
+                      : t,
+                  ),
+                }));
+                setOutput(null);
+                setManualStatus(null);
+              }}
+              onAddPairConstraint={(type, guestA, guestB, weight) => {
+                updateInput((prev) => ({
+                  ...prev,
+                  constraints: {
+                    ...prev.constraints,
+                    [type]: [
+                      ...prev.constraints[type],
+                      {
+                        constraint_id: `${type}_${Date.now()}`,
+                        guest_a: guestA,
+                        guest_b: guestB,
+                        ...(weight !== undefined ? { weight } : {}),
+                      },
+                    ],
+                  },
+                }));
+                setOutput(null);
+              }}
+              onRemovePairConstraint={(type, cid) => {
+                updateInput((prev) => ({
+                  ...prev,
+                  constraints: {
+                    ...prev.constraints,
+                    [type]: prev.constraints[type].filter((c) => c.constraint_id !== cid),
+                  },
+                }));
+                setOutput(null);
+              }}
+              onAddZoneConstraint={(kind, guestId, zones: Zone[], relaxable) => {
+                updateInput((prev) => ({
+                  ...prev,
+                  constraints: {
+                    ...prev.constraints,
+                    [kind]: [
+                      ...prev.constraints[kind],
+                      {
+                        constraint_id: `${kind}_${Date.now()}`,
+                        guest_id: guestId,
+                        preferred_zones: zones,
+                        ...(kind === 'hard_zone_preferences' ? { relaxable } : {}),
+                      },
+                    ],
+                  },
+                }));
+                setOutput(null);
+              }}
+              onRemoveZoneConstraint={(kind, cid) => {
+                updateInput((prev) => ({
+                  ...prev,
+                  constraints: {
+                    ...prev.constraints,
+                    [kind]: prev.constraints[kind].filter((c) => c.constraint_id !== cid),
+                  },
+                }));
+                setOutput(null);
+              }}
+              onUpdateWeights={(patch) => {
+                updateInput((prev) => ({
+                  ...prev,
+                  constraints: {
+                    ...prev.constraints,
+                    soft_weights: { ...prev.constraints.soft_weights, ...patch },
+                  },
+                }));
+                setOutput(null);
+              }}
+            />
+          )}
+        </div>
+      </dialog>
 
-        {activeTab === 'plan' && (
-          <SeatingPlanView
-            output={output}
-            guests={input.guests}
-            tables={input.tables}
-            mustTogether={input.constraints.must_together}
-            manualStatus={manualStatus}
-            validatingMove={validatingMove}
-            onMoveGuest={(gid, fromT, toT) => void handleMoveGuestOrUnit(gid, fromT, toT)}
-          />
-        )}
+      <main className="studio-workspace">
+        <VenueBlueprint
+          tables={input.tables}
+          guests={input.guests}
+          assignments={output?.assignments ?? null}
+          conflicts={output?.conflicts ?? []}
+          selectedTableId={selectedTableId}
+          lens={lens}
+          solving={solving}
+          onChangeLens={setLens}
+          onSelectTable={setSelectedTableId}
+        />
+
+        <IntelligencePanel
+          tables={input.tables}
+          guests={input.guests}
+          mustTogether={input.constraints.must_together}
+          output={output}
+          selectedTableId={selectedTableId}
+          manualStatus={manualStatus}
+          validatingMove={validatingMove || solving}
+          localSavedAt={localSavedAt}
+          storageError={storageError}
+          onSelectTable={setSelectedTableId}
+          onMoveGuest={(gid, fromT, toT) => void handleMoveGuestOrUnit(gid, fromT, toT)}
+        />
       </main>
     </div>
   );
