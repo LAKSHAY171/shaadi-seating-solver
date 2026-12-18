@@ -142,7 +142,7 @@ def run_cpsat_phase(
         cp_status=cp_status,
         assignments=assignments,
         raw_objective=rounded_obj,
-        best_bound=float(solver.best_objective_bound),
+        best_bound=max(0.0, float(solver.best_objective_bound)),
     )
 
 

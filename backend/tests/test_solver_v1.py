@@ -439,3 +439,13 @@ def test_validator_catches_corrupted_table_metadata():
         corrupted[0][field] = bad_val
         with pytest.raises(RuntimeError):
             validate_and_score_assignment(data, preflight, corrupted, enforce_non_relaxable=True)
+
+
+def test_best_bound_clamped_non_negative(monkeypatch):
+    from ortools.sat.python import cp_model as _cp
+
+    monkeypatch.setattr(_cp.CpSolver, "best_objective_bound", property(lambda self: -1e-9))
+    res = solve(load_ref())
+    assert_valid_output_schema(res)
+    assert res["status"] == "OPTIMAL"
+    assert res["best_bound"] == 0.0
