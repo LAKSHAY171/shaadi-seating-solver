@@ -58,12 +58,17 @@ async def enforce_request_size_limit(request: Request, call_next: Any) -> Any:
             return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
 
     if request.method in {"POST", "PUT", "PATCH"}:
-        body = await request.body()
-        if len(body) > max_bytes:
-            return JSONResponse(
-                status_code=413,
-                content={"detail": f"Request body exceeds maximum allowed size ({max_bytes} bytes)."},
-            )
+        chunks: list[bytes] = []
+        total = 0
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > max_bytes:
+                return JSONResponse(
+                    status_code=413,
+                    content={"detail": f"Request body exceeds maximum allowed size ({max_bytes} bytes)."},
+                )
+            chunks.append(chunk)
+        request._body = b"".join(chunks)
 
     return await call_next(request)
 
