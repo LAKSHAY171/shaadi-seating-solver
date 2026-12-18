@@ -170,6 +170,18 @@ def compute_greedy_baseline(
         if not unit_allowed_zones[u_idx]:
             return None
 
+    # Build unit-level must_separate adjacency and relaxable hard_zone_preferences
+    sep_adj: dict[int, set[int]] = {}
+    for c in data["constraints"]["must_separate"]:
+        ua, ub = g_to_u[c["guest_a"]], g_to_u[c["guest_b"]]
+        sep_adj.setdefault(ua, set()).add(ub)
+        sep_adj.setdefault(ub, set()).add(ua)
+
+    relaxable_zones: dict[int, list[set[str]]] = {}
+    for c in data["constraints"]["hard_zone_preferences"]:
+        if c["relaxable"]:
+            relaxable_zones.setdefault(g_to_u[c["guest_id"]], []).append(set(c["preferred_zones"]))
+
     def _table_eligible(u_idx: int, t_idx: int) -> bool:
         u = units[u_idx]
         tbl = tables[t_idx]
@@ -182,13 +194,19 @@ def compute_greedy_baseline(
 
     remaining = [t["capacity"] for t in tables]
     table_guests: list[list[str]] = [[] for _ in tables]
+    table_units: list[set[int]] = [set() for _ in tables]
     table_seats = [0 for _ in tables]
 
-    # Place pinned units first, then wheelchair units, then largest-first
+    # Place pinned units first, then wheelchair / high-separation-degree / largest-first
     pinned = [(i, u) for i, u in enumerate(units) if u.pinned_table_id is not None]
     unpinned = sorted(
         [(i, u) for i, u in enumerate(units) if u.pinned_table_id is None],
-        key=lambda item: (not item[1].wheelchair_required, -item[1].seats_required, item[0]),
+        key=lambda item: (
+            not item[1].wheelchair_required,
+            -len(sep_adj.get(item[0], ())),
+            -item[1].seats_required,
+            item[0],
+        ),
     )
 
     for u_idx, u in pinned:
@@ -198,20 +216,30 @@ def compute_greedy_baseline(
         remaining[t_idx] -= u.seats_required
         table_seats[t_idx] += u.seats_required
         table_guests[t_idx].extend(u.guest_ids)
+        table_units[t_idx].add(u_idx)
 
     for u_idx, u in unpinned:
-        placed = False
-        for t_idx in range(len(tables)):
-            if not _table_eligible(u_idx, t_idx):
-                continue
-            if remaining[t_idx] >= u.seats_required:
-                remaining[t_idx] -= u.seats_required
-                table_seats[t_idx] += u.seats_required
-                table_guests[t_idx].extend(u.guest_ids)
-                placed = True
-                break
-        if not placed:
+        eligible = [
+            t_idx
+            for t_idx in range(len(tables))
+            if _table_eligible(u_idx, t_idx) and remaining[t_idx] >= u.seats_required
+        ]
+        if not eligible:
             return None
+
+        u_sep = sep_adj.get(u_idx, set())
+        u_rel_zones = relaxable_zones.get(u_idx, ())
+
+        def _candidate_score(t_idx: int) -> tuple[int, int, int]:
+            sep_hits = len(u_sep & table_units[t_idx])
+            zone_misses = sum(1 for pz in u_rel_zones if tables[t_idx]["zone"] not in pz)
+            return (sep_hits, zone_misses, t_idx)
+
+        best_t = min(eligible, key=_candidate_score)
+        remaining[best_t] -= u.seats_required
+        table_seats[best_t] += u.seats_required
+        table_guests[best_t].extend(u.guest_ids)
+        table_units[best_t].add(u_idx)
 
     return [
         {

@@ -495,3 +495,27 @@ def test_schema_guardrails_boundaries():
     assert_valid_output_schema(res_w)
     assert res_w["status"] == "INVALID_INPUT"
     assert any(c["category"] == "SCHEMA_VIOLATION" for c in res_w["conflicts"])
+
+
+def test_greedy_baseline_prefers_separation_and_relaxable_zones():
+    from backend.solver.model import compute_greedy_baseline
+
+    # Reference fixture: greedy baseline now avoids separating G5/G6 onto same table -> 0 baseline violations
+    ref = load_ref()
+    res = solve(ref)
+    assert res["metrics"]["baseline_hard_violations"] == 0
+
+    # Relaxable hard_zone_preferences: greedy picks T3 (quiet_corner) over T1/T2 (main_hall)
+    rel_zone_in = load_ref()
+    rel_zone_in["guests"] = [{"guest_id": "G1", "name": "G1", "family_group": "FA", "side": "bride"}]
+    rel_zone_in["constraints"] = {
+        "hard_zone_preferences": [
+            {"constraint_id": "hz_rel", "guest_id": "G1", "preferred_zones": ["quiet_corner"], "relaxable": True}
+        ]
+    }
+    data, errs = validate_and_normalize(rel_zone_in)
+    assert data is not None and not errs
+    pf = run_preflight(data)
+    bl = compute_greedy_baseline(data, pf)
+    assert bl is not None
+    assert {a["table_id"]: a["guest_ids"] for a in bl}["T3"] == ["G1"]
