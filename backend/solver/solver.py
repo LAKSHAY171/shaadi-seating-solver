@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from typing import Any
 
@@ -51,7 +52,12 @@ def _no_assignment_result(
     }
 
 
-def solve(wedding_input: dict[str, Any]) -> dict[str, Any]:
+def solve(
+    wedding_input: dict[str, Any],
+    *,
+    server_num_workers: int | None = None,
+    strict_budget_fraction: float = 0.85,
+) -> dict[str, Any]:
     """Solve the wedding seating problem according to docs/CONSTRAINT_SPEC.md."""
     start_time = time.perf_counter()
 
@@ -76,6 +82,13 @@ def solve(wedding_input: dict[str, Any]) -> dict[str, Any]:
     event = data["event"]
     event_id = event["event_id"]
     total_guests = len(data["guests"])
+
+    # H-1: Allow server-side worker override (env or kwarg), clamped to [1, 16]
+    env_workers = os.environ.get("SHAADI_SOLVER_NUM_WORKERS")
+    if server_num_workers is not None:
+        event["num_workers"] = max(1, min(16, int(server_num_workers)))
+    elif env_workers is not None:
+        event["num_workers"] = max(1, min(16, int(env_workers)))
 
     preflight = run_preflight(data)
     if preflight.early_status is not None:
@@ -150,7 +163,7 @@ def solve(wedding_input: dict[str, Any]) -> dict[str, Any]:
         else:
             raise RuntimeError(f"Unexpected CP-SAT status {cp_result.cp_status} in relaxed phase.")
     else:
-        strict_budget = total_budget * 0.6 if (allow_relaxation and preflight.num_relaxable > 0) else total_budget
+        strict_budget = total_budget * strict_budget_fraction if (allow_relaxation and preflight.num_relaxable > 0) else total_budget
         strict_start = time.perf_counter()
         strict_res = run_cpsat_phase(data, preflight, strict_budget, relaxed=False)
         strict_elapsed = time.perf_counter() - strict_start

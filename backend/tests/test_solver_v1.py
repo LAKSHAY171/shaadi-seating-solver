@@ -519,3 +519,22 @@ def test_greedy_baseline_prefers_separation_and_relaxable_zones():
     bl = compute_greedy_baseline(data, pf)
     assert bl is not None
     assert {a["table_id"]: a["guest_ids"] for a in bl}["T3"] == ["G1"]
+
+
+def test_server_side_worker_override_and_synthetic_generator(monkeypatch):
+    from backend.data_gen.generator import generate_wedding
+    from backend.solver.input_validation import get_input_validator
+
+    in_val = get_input_validator()
+    for n in (30, 50):
+        payload = generate_wedding(n, seed=42, max_solve_seconds=5.0, num_workers=1)
+        assert list(in_val.iter_errors(payload)) == []
+        res = solve(payload)
+        assert_valid_output_schema(res)
+        assert res["status"] in ("OPTIMAL", "FEASIBLE")
+
+    # Server-side env override clamps out-of-range values to [1, 16] without failing
+    monkeypatch.setenv("SHAADI_SOLVER_NUM_WORKERS", "64")
+    res_env = solve(load_ref())
+    assert_valid_output_schema(res_env)
+    assert res_env["status"] == "OPTIMAL"

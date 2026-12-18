@@ -143,7 +143,7 @@ Relaxation is controlled by `event.allow_relaxation` (boolean, default `true`):
 - When `allow_relaxation == false`: strict solving receives **100%** of the remaining solver budget; if strict returns `INFEASIBLE`, return `INFEASIBLE` immediately (`relaxation_applied = false`) with `STRICT_INFEASIBLE` in `conflicts[]`.
 - When `allow_relaxation == true`:
   - If $|C_{\text{relaxable}}| = 0$, **skip** the relaxed phase and return strict `INFEASIBLE` with the appropriate conflict category (`STRICT_INFEASIBLE` or preflight category).
-  - Otherwise, strict solving gets up to **60%** of the solver budget. If strict proves `INFEASIBLE`, relaxed solving receives **all remaining solver time** (so if strict finishes early, relaxed solving can receive more than 40%).
+  - Otherwise, strict solving gets up to **85%** of the solver budget (updated from 60% after M-1 benchmarks showed improved 400-guest objective/bound without hurting relaxed-phase convergence). If strict proves `INFEASIBLE`, relaxed solving receives **all remaining solver time**.
   - If preflight proves strict infeasibility via a relaxable separation conflict (`SEPARATION_CONFLICT`), skip the strict solve and proceed **directly** to the relaxed model using 100% of the available solver budget.
   - Relaxation is never triggered on `UNKNOWN` (`SOLVER_TIMEOUT`).
 - **Relaxed-phase outcomes:**
