@@ -1,0 +1,109 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Shaadi Seating Solver - AWS Lambda Container + HTTP API (Provisional MVP)
+
+Parameters:
+  CorsAllowOrigin:
+    Type: String
+    Default: https://main.example.amplifyapp.com
+    Description: Production Amplify frontend origin allowed by API Gateway and FastAPI CORS.
+  SolverWorkers:
+    Type: Number
+    Default: 2
+    MinValue: 1
+    MaxValue: 4
+    Description: Provisional CP-SAT worker threads (matches ~1.7 vCPUs at 3008 MB).
+  MaxSolveSeconds:
+    Type: Number
+    Default: 15
+    MinValue: 1
+    MaxValue: 20
+    Description: Server-side CP-SAT budget cap leaving headroom under Lambda/API Gateway timeouts.
+
+Globals:
+  Function:
+    Timeout: 25
+    MemorySize: 3008
+
+Resources:
+  ShaadiHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref CorsAllowOrigin
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+
+  ShaadiSolverLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-solver
+      RetentionInDays: 14
+
+  ShaadiSolverFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: ShaadiSolverLogGroup
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-solver
+      PackageType: Image
+      Architectures:
+        - arm64
+      MemorySize: 3008
+      Timeout: 25
+      ReservedConcurrentExecutions: 5
+      Environment:
+        Variables:
+          SHAADI_SOLVER_NUM_WORKERS: !Ref SolverWorkers
+          SHAADI_MAX_SOLVE_SECONDS: !Ref MaxSolveSeconds
+          SHAADI_CORS_ORIGINS: !Ref CorsAllowOrigin
+          SHAADI_MAX_BODY_BYTES: "1048576"
+      Events:
+        HealthRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ShaadiHttpApi
+            Path: /api/health
+            Method: GET
+        SampleRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ShaadiHttpApi
+            Path: /api/sample
+            Method: GET
+        SolveRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ShaadiHttpApi
+            Path: /api/solve
+            Method: POST
+        ValidateRoute:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ShaadiHttpApi
+            Path: /api/validate-assignment
+            Method: POST
+    Metadata:
+      DockerContext: ..
+      Dockerfile: infra/Dockerfile
+      DockerTag: python3.11-arm64
+
+Outputs:
+  ApiEndpoint:
+    Description: Base URL for API Gateway HTTP API (set as VITE_API_BASE_URL in Amplify)
+    Value: !Sub https://${ShaadiHttpApi}.execute-api.${AWS::Region}.amazonaws.com
+  SolverFunctionName:
+    Description: Lambda function name
+    Value: !Ref ShaadiSolverFunction
+  SolverLogGroup:
+    Description: CloudWatch LogGroup for Lambda execution logs
+    Value: !Ref ShaadiSolverLogGroup

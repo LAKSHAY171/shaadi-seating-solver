@@ -1,0 +1,12 @@
+.git
+.github
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+frontend
+docs
+infra
+README.md
+backend/tests/test_*.py
+backend/tests/__pycache__
