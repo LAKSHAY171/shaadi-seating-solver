@@ -122,6 +122,7 @@ export function App() {
   const [draftNotice, setDraftNotice] = useState<string | null>(null);
 
   const [activeDrawer, setActiveDrawer] = useState<StudioDrawer>('none');
+  const [openCsvOnDrawer, setOpenCsvOnDrawer] = useState(false);
   const [selectedTableId, setSelectedTableId] = useState<string>(
     initialDraft?.input.tables[0]?.table_id ?? 'T1',
   );
@@ -196,7 +197,7 @@ export function App() {
     }
   };
 
-  const handleCreateEvent = (openGuestsDrawer = true) => {
+  const handleCreateEvent = (openGuestsDrawer = true, openCsv = false) => {
     const blank = createBlankEvent();
     updateInput(blank);
     setOutput(null);
@@ -207,6 +208,7 @@ export function App() {
     setDemoLabel(null);
     setSelectedTableId(blank.tables[0]?.table_id ?? '');
     setLens(DEFAULT_LENS);
+    setOpenCsvOnDrawer(openCsv);
     setActiveDrawer(openGuestsDrawer ? 'guests' : 'none');
     setInStudio(true);
   };
@@ -329,8 +331,8 @@ export function App() {
               setDraftNotice(null);
             }
           }}
-          onCreateEvent={() => handleCreateEvent(true)}
-          onImportCsv={() => handleCreateEvent(true)}
+          onCreateEvent={() => handleCreateEvent(true, false)}
+          onImportCsv={() => handleCreateEvent(true, true)}
           onExploreDemo={(n) => void handleLoadDemo(n)}
         />
       </div>
@@ -414,7 +416,10 @@ export function App() {
         ref={drawerRef}
         aria-labelledby="setup-drawer-title"
         className="slideover-dialog"
-        onClose={() => setActiveDrawer('none')}
+        onClose={() => {
+          setActiveDrawer('none');
+          setOpenCsvOnDrawer(false);
+        }}
         onPointerDown={(e) => {
           const dlg = drawerRef.current;
           if (!dlg) return;
@@ -451,6 +456,7 @@ export function App() {
             <GuestsPanel
               guests={input.guests}
               tables={input.tables}
+              initialCsvOpen={openCsvOnDrawer}
               onAddGuest={(g: GuestConfig) => {
                 updateInput((prev) => ({ ...prev, guests: [...prev.guests, g] }));
                 setOutput(null);
