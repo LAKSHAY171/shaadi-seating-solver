@@ -199,3 +199,116 @@ def test_server_solve_cap_and_validation_semantics(monkeypatch):
     assert body["hard_violations"] == 1
     assert body["relaxable_hard_violations"] == 1
     assert "relaxable hard constraint" in body["validation_summary"]
+
+
+def test_400_guest_csv_25_table_end_to_end_solve_and_validate():
+    import csv
+    from collections import Counter
+    from pathlib import Path
+
+    csv_path = Path(__file__).resolve().parent / "fixtures" / "shaadi_400_guests.csv"
+    with csv_path.open("r", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+
+    assert len(rows) == 400
+    assert len({r["guest_id"] for r in rows}) == 400
+    assert len(Counter(r["party_id"] for r in rows)) == 100
+    assert set(Counter(r["party_id"] for r in rows).values()) == {4}
+    assert len(Counter(r["family_group"] for r in rows)) == 20
+    assert sum(1 for r in rows if r["wheelchair_required"].lower() == "true") == 6
+
+    guests = [
+        {
+            "guest_id": r["guest_id"],
+            "name": r["name"],
+            "family_group": r["family_group"],
+            "side": r["side"],
+            "age_group": r["age_group"],
+            "vip": r["vip"].lower() == "true",
+            "wheelchair_required": r["wheelchair_required"].lower() == "true",
+            "seats_required": int(r["seats_required"]),
+            "dietary": r["dietary"],
+            "party_id": r["party_id"] or None,
+            "pinned_table_id": r["pinned_table_id"] or None,
+        }
+        for r in rows
+    ]
+
+    zones = ["stage_front"] * 5 + ["main_hall"] * 10 + ["quiet_corner"] * 5 + ["exit_near"] * 5
+    tables = [
+        {
+            "table_id": f"T{101 + i}",
+            "name": f"Table {101 + i}",
+            "capacity": 16,
+            "zone": zones[i],
+            "wheelchair_accessible": i < 2,
+        }
+        for i in range(25)
+    ]
+
+    payload = {
+        "schema_version": "1.0.0",
+        "event": {
+            "event_id": "grand-400-regression",
+            "name": "Grand 400-Guest Wedding",
+            "max_solve_seconds": 15,
+            "random_seed": 42,
+            "num_workers": 4,
+            "allow_relaxation": True,
+        },
+        "tables": tables,
+        "guests": guests,
+        "constraints": {
+            "must_together": [],
+            "must_separate": [],
+            "keep_together": [],
+            "avoid_together": [],
+            "hard_zone_preferences": [],
+            "soft_zone_preferences": [],
+            "soft_weights": {
+                "family_cohesion": 10,
+                "vip_stage_proximity": 8,
+                "elder_preference": 6,
+                "dietary_grouping": 3,
+                "keep_together_default": 8,
+                "avoid_together_default": 12,
+                "soft_zone_preference_default": 5,
+                "table_balance": 0,
+            },
+        },
+    }
+
+    r_solve = client.post("/api/solve", json=payload)
+    assert r_solve.status_code == 200
+    out = r_solve.json()
+    assert out["status"] in ("OPTIMAL", "FEASIBLE")
+    assert out["relaxation_applied"] is False
+    assert out["metrics"]["assigned_guests"] == 400
+    assert out["metrics"]["tables_used"] == 25
+    assert out["metrics"]["hard_violations"] == 0
+
+    guest_to_table = {}
+    for a in out["assignments"]:
+        assert a["seats_used"] == 16
+        for gid in a["guest_ids"]:
+            guest_to_table[gid] = a["table_id"]
+    assert len(guest_to_table) == 400
+
+    party_tables = {}
+    for g in guests:
+        party_tables.setdefault(g["party_id"], set()).add(guest_to_table[g["guest_id"]])
+    assert all(len(ts) == 1 for ts in party_tables.values())
+
+    acc_tables = {t["table_id"] for t in tables if t["wheelchair_accessible"]}
+    for g in guests:
+        if g["wheelchair_required"]:
+            assert guest_to_table[g["guest_id"]] in acc_tables
+
+    r_val = client.post("/api/validate-assignment", json={"input": payload, "assignments": out["assignments"]})
+    assert r_val.status_code == 200
+    v = r_val.json()
+    assert v["valid"] is True
+    assert v["non_relaxable_valid"] is True
+    assert v["hard_violations"] == 0
+    assert v["assigned_guests"] == 400
+    assert v["tables_used"] == 25
