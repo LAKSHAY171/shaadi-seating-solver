@@ -95,6 +95,9 @@ def test_env_var_hardening_for_body_limit_and_workers(monkeypatch) -> None:
     monkeypatch.setenv("SHAADI_MAX_BODY_BYTES", "0")
     assert main_mod._get_max_body_bytes() == main_mod.DEFAULT_MAX_BODY_BYTES
 
+    monkeypatch.setenv("SHAADI_MAX_BODY_BYTES", "-5")
+    assert main_mod._get_max_body_bytes() == main_mod.DEFAULT_MAX_BODY_BYTES
+
     monkeypatch.setenv("SHAADI_MAX_BODY_BYTES", "2048")
     assert main_mod._get_max_body_bytes() == 2048
 
@@ -105,6 +108,9 @@ def test_env_var_hardening_for_body_limit_and_workers(monkeypatch) -> None:
     assert main_mod._get_solver_num_workers() == 16
 
     monkeypatch.setenv("SHAADI_SOLVER_NUM_WORKERS", "0")
+    assert main_mod._get_solver_num_workers() == 1
+
+    monkeypatch.setenv("SHAADI_SOLVER_NUM_WORKERS", "-5")
     assert main_mod._get_solver_num_workers() == 1
 
     # Invalid env vars must not cause HTTP 500 on /api/solve
@@ -154,9 +160,13 @@ def test_single_worker_solver_determinism() -> None:
     _assert_valid_output_schema(r1)
     _assert_valid_output_schema(r2)
     assert r1["status"] == r2["status"] == "OPTIMAL"
+    assert r1["relaxation_applied"] == r2["relaxation_applied"]
     assert r1["objective"] == r2["objective"]
+    assert r1["best_bound"] == r2["best_bound"]
     assert r1["metrics"] == r2["metrics"]
     assert r1["assignments"] == r2["assignments"]
+    assert r1["conflicts"] == r2["conflicts"]
+    assert r1["warnings"] == r2["warnings"]
 
 
 def test_api_solve_input_validation_matrix() -> None:
