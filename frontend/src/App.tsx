@@ -7,6 +7,8 @@ import { IntelligencePanel } from './components/IntelligencePanel';
 import { StudioTopBar, type StudioDrawer } from './components/StudioTopBar';
 import { TablesConstraintsPanel } from './components/TablesConstraintsPanel';
 import { VenueBlueprint } from './components/VenueBlueprint';
+import { VoiceConciergePanel } from './components/VoiceConciergePanel';
+import { loadPackageSelection, savePackageSelection, type PackageSelection } from './utils/vapiPackages';
 import type {
   GuestConfig,
   ManualEditState,
@@ -114,6 +116,11 @@ export function App() {
   );
   const [output, setOutput] = useState<ShaadiSeatingOutput | null>(initialDraft?.output ?? null);
   const [serverSolveCap, setServerSolveCap] = useState<number>(DEFAULT_SERVER_SOLVE_CAP_SECONDS);
+  const [packageSelection, setPackageSelection] = useState<PackageSelection | null>(() =>
+    loadPackageSelection(),
+  );
+  const [organiserConfirmed, setOrganiserConfirmed] = useState<boolean>(false);
+  const [voiceOpen, setVoiceOpen] = useState<boolean>(true);
   const [manualEdit, setManualEdit] = useState<ManualEditState | null>(
     initialDraft?.manualEdit ?? null,
   );
@@ -145,6 +152,7 @@ export function App() {
     updater: ShaadiSeatingInput | ((prev: ShaadiSeatingInput) => ShaadiSeatingInput),
   ) => {
     opCoordinatorRef.current.invalidate();
+    setOrganiserConfirmed(false);
     setInput(updater);
   };
 
@@ -163,6 +171,10 @@ export function App() {
     }, 400);
     return () => window.clearTimeout(timer);
   }, [inStudio, input, output, manualEdit, isDemoMode, demoLabel]);
+
+  useEffect(() => {
+    savePackageSelection(packageSelection);
+  }, [packageSelection]);
 
   // Discover effective server solve-time cap from /api/health
   useEffect(() => {
@@ -232,9 +244,9 @@ export function App() {
     setInStudio(true);
   };
 
-  const handleSolve = async () => {
+  const handleSolve = async (): Promise<ShaadiSeatingOutput | null> => {
     const token = opCoordinatorRef.current.begin('solve');
-    if (token === null) return;
+    if (token === null) return null;
     setSolving(true);
     setApiError(null);
     setManualStatus(null);
@@ -242,7 +254,7 @@ export function App() {
       const res = await solveSeating(input);
       if (!opCoordinatorRef.current.shouldAccept(token)) {
         setApiError('Event changed while solving; stale solver result was discarded.');
-        return;
+        return null;
       }
       setOutput(res);
       setManualEdit(null);
@@ -252,10 +264,12 @@ export function App() {
           res.assignments.some((a) => a.table_id === prev) ? prev : res.assignments[0].table_id,
         );
       }
+      return res;
     } catch (err) {
       if (opCoordinatorRef.current.shouldAccept(token)) {
         setApiError(err instanceof Error ? err.message : 'Solve request failed.');
       }
+      return null;
     } finally {
       opCoordinatorRef.current.finish('solve', token);
       setSolving(false);
@@ -342,6 +356,7 @@ export function App() {
               setSavedDraftInfo(null);
               setOutput(null);
               setManualEdit(null);
+              setPackageSelection(null);
               setLocalSavedAt(null);
               setStorageError(null);
               setDraftNotice('Browser-local draft discarded.');
@@ -368,6 +383,8 @@ export function App() {
         isDemoMode={isDemoMode}
         demoLabel={demoLabel}
         activeDrawer={activeDrawer}
+        voiceOpen={voiceOpen}
+        onToggleVoice={() => setVoiceOpen((v) => !v)}
         solving={solving}
         busy={validatingMove}
         onToggleDrawer={setActiveDrawer}
@@ -429,6 +446,25 @@ export function App() {
         <div className="error-box" role="alert">
           {apiError}
         </div>
+      )}
+
+      {voiceOpen && (
+        <VoiceConciergePanel
+          input={input}
+          output={output}
+          packageSelection={packageSelection}
+          organiserConfirmed={organiserConfirmed}
+          solving={solving}
+          onSetPackageSelection={setPackageSelection}
+          onSetOrganiserConfirmed={setOrganiserConfirmed}
+          onUpdateInput={updateInput}
+          onRunSolve={handleSolve}
+          onOpenCsvUpload={() => {
+            setOpenCsvOnDrawer(true);
+            setActiveDrawer('guests');
+          }}
+          onClose={() => setVoiceOpen(false)}
+        />
       )}
 
       {/* Real Responsive Slide-Over Drawer (Desktop) / Bottom Sheet (Mobile) */}

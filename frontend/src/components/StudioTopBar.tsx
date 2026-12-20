@@ -15,6 +15,8 @@ interface StudioTopBarProps {
   isDemoMode: boolean;
   demoLabel: string | null;
   activeDrawer: StudioDrawer;
+  voiceOpen?: boolean;
+  onToggleVoice?: () => void;
   solving: boolean;
   busy?: boolean;
   onToggleDrawer: (drawer: StudioDrawer) => void;
@@ -32,6 +34,8 @@ export function StudioTopBar({
   isDemoMode,
   demoLabel,
   activeDrawer,
+  voiceOpen = false,
+  onToggleVoice,
   solving,
   busy = false,
   onToggleDrawer,
@@ -93,6 +97,16 @@ export function StudioTopBar({
           >
             Tables &amp; Rules ({input.tables.length})
           </button>
+          {onToggleVoice && (
+            <button
+              type="button"
+              className={`nav-pill ${voiceOpen ? 'active' : ''}`}
+              aria-expanded={voiceOpen}
+              onClick={onToggleVoice}
+            >
+              AI Concierge
+            </button>
+          )}
 
           <label htmlFor="demo-scenario-select" className="visually-hidden">
             Load demo scenario
