@@ -1,7 +1,11 @@
 import { useState } from 'react';
 import { shouldConfirmEntryDraftReplacement } from '../utils/storage';
+import type { ThemeMode } from '../utils/theme';
+import { ThemeToggle } from './ThemeToggle';
 
 interface EntryScreenProps {
+  theme: ThemeMode;
+  onToggleTheme: () => void;
   savedDraft: { name: string; isDemoMode: boolean } | null;
   draftNotice: string | null;
   storageError: string | null;
@@ -19,6 +23,8 @@ type PendingEntryAction =
   | { kind: 'demo'; guests: number };
 
 export function EntryScreen({
+  theme,
+  onToggleTheme,
   savedDraft,
   draftNotice,
   storageError,
@@ -52,6 +58,9 @@ export function EntryScreen({
 
   return (
     <main className="entry-shell">
+      <div className="entry-topbar">
+        <ThemeToggle theme={theme} onToggle={onToggleTheme} />
+      </div>
       <div className="entry-hero">
         <p className="eyebrow">WeMakeDevs AWS Winter Hacks 2026</p>
         <h1>Shaadi Seating Studio</h1>
