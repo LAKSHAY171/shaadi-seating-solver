@@ -1,10 +1,11 @@
-import { useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { AgeGroup, Dietary, GuestConfig, Side, TableConfig } from '../types/seating';
 import { SAMPLE_GUEST_CSV, parseGuestsCsv } from '../utils/csvImport';
 
 interface GuestsPanelProps {
   guests: GuestConfig[];
   tables: TableConfig[];
+  initialCsvOpen?: boolean;
   onAddGuest: (guest: GuestConfig) => void;
   onRemoveGuest: (guestId: string) => void;
   onImportGuests: (guests: GuestConfig[], replace: boolean) => void;
@@ -13,6 +14,7 @@ interface GuestsPanelProps {
 export function GuestsPanel({
   guests,
   tables,
+  initialCsvOpen = false,
   onAddGuest,
   onRemoveGuest,
   onImportGuests,
@@ -31,10 +33,17 @@ export function GuestsPanel({
   const [pinnedTableId, setPinnedTableId] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
-  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [csvOpen, setCsvOpen] = useState(initialCsvOpen);
   const [csvText, setCsvText] = useState(SAMPLE_GUEST_CSV);
   const [replaceExisting, setReplaceExisting] = useState(false);
   const [csvErrors, setCsvErrors] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (initialCsvOpen) {
+      setCsvErrors([]);
+      setCsvOpen(true);
+    }
+  }, [initialCsvOpen]);
 
   const filtered = guests.filter((g) => {
     const q = search.trim().toLowerCase();
@@ -78,13 +87,16 @@ export function GuestsPanel({
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         setCsvText(reader.result);
+        setCsvErrors([]);
       }
+      inputEl.value = '';
     };
     reader.readAsText(file);
   };
@@ -98,11 +110,68 @@ export function GuestsPanel({
     }
     setCsvErrors([]);
     onImportGuests(result.guests, replaceExisting);
-    dialogRef.current?.close();
+    setCsvOpen(false);
   };
 
   return (
     <div className="panel-grid">
+      {csvOpen && (
+        <section className="card" aria-labelledby="csv-dialog-title">
+          <div className="card-header">
+            <h2 id="csv-dialog-title">Import Guests from CSV</h2>
+            <button type="button" className="btn-secondary btn-sm" onClick={() => setCsvOpen(false)}>
+              Close Importer
+            </button>
+          </div>
+          <p className="hint">
+            Required columns: <code>guest_id, name, family_group, side</code>. Optional:{' '}
+            <code>age_group, vip, wheelchair_required, seats_required, dietary, party_id, pinned_table_id</code>.
+          </p>
+
+          <div className="field">
+            <label htmlFor="csv-file">Upload CSV File</label>
+            <input id="csv-file" type="file" accept=".csv,text/csv" onChange={handleFileUpload} />
+          </div>
+
+          <div className="field">
+            <label htmlFor="csv-paste">Or Paste CSV Content</label>
+            <textarea
+              id="csv-paste"
+              rows={8}
+              value={csvText}
+              onChange={(e) => setCsvText(e.target.value)}
+            />
+          </div>
+
+          <div className="field-checkbox">
+            <input
+              id="csv-replace"
+              type="checkbox"
+              checked={replaceExisting}
+              onChange={(e) => setReplaceExisting(e.target.checked)}
+            />
+            <label htmlFor="csv-replace">Replace existing guest list (unchecked merges/appends new IDs)</label>
+          </div>
+
+          {csvErrors.length > 0 && (
+            <div className="error-box" role="alert">
+              {csvErrors.map((err, i) => (
+                <p key={i}>{err}</p>
+              ))}
+            </div>
+          )}
+
+          <div className="dialog-actions">
+            <button type="button" className="btn-secondary" onClick={() => setCsvOpen(false)}>
+              Cancel
+            </button>
+            <button type="button" className="btn-primary" onClick={handleImportConfirm}>
+              Import Guests
+            </button>
+          </div>
+        </section>
+      )}
+
       <section className="card">
         <div className="card-header">
           <h2>Add Guest</h2>
@@ -111,10 +180,10 @@ export function GuestsPanel({
             className="btn-secondary"
             onClick={() => {
               setCsvErrors([]);
-              dialogRef.current?.showModal();
+              setCsvOpen((prev) => !prev);
             }}
           >
-            Import CSV
+            {csvOpen ? 'Hide CSV Importer' : 'Import CSV'}
           </button>
         </div>
 
@@ -321,56 +390,6 @@ export function GuestsPanel({
           </table>
         </div>
       </section>
-
-      <dialog ref={dialogRef} aria-labelledby="csv-dialog-title" className="modal-dialog">
-        <h2 id="csv-dialog-title">Import Guests from CSV</h2>
-        <p className="hint">
-          Required columns: <code>guest_id, name, family_group, side</code>. Optional:{' '}
-          <code>age_group, vip, wheelchair_required, seats_required, dietary, party_id, pinned_table_id</code>.
-        </p>
-
-        <div className="field">
-          <label htmlFor="csv-file">Upload CSV File</label>
-          <input id="csv-file" type="file" accept=".csv,text/csv" onChange={handleFileUpload} />
-        </div>
-
-        <div className="field">
-          <label htmlFor="csv-paste">Or Paste CSV Content</label>
-          <textarea
-            id="csv-paste"
-            rows={8}
-            value={csvText}
-            onChange={(e) => setCsvText(e.target.value)}
-          />
-        </div>
-
-        <div className="field-checkbox">
-          <input
-            id="csv-replace"
-            type="checkbox"
-            checked={replaceExisting}
-            onChange={(e) => setReplaceExisting(e.target.checked)}
-          />
-          <label htmlFor="csv-replace">Replace existing guest list (unchecked merges/appends new IDs)</label>
-        </div>
-
-        {csvErrors.length > 0 && (
-          <div className="error-box" role="alert">
-            {csvErrors.map((err, i) => (
-              <p key={i}>{err}</p>
-            ))}
-          </div>
-        )}
-
-        <div className="dialog-actions">
-          <button type="button" className="btn-secondary" onClick={() => dialogRef.current?.close()}>
-            Cancel
-          </button>
-          <button type="button" className="btn-primary" onClick={handleImportConfirm}>
-            Import Guests
-          </button>
-        </div>
-      </dialog>
     </div>
   );
 }
