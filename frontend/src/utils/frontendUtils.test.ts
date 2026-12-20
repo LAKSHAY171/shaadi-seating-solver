@@ -622,11 +622,13 @@ test('getMatchingTableIds filters by family, side, attributes, conflicts, and qu
   assert.deepEqual([...famMatches], ['T2']);
 });
 
-test('fetchWithRateLimitRetry retries transient 429s and throws graceful message when exhausted', async () => {
+test('fetchWithRateLimitRetry retries transient 429s, preserves payload, and does not retry 5xx', async () => {
   const delays: number[] = [];
+  const seenBodies: unknown[] = [];
   let calls = 0;
-  const transientFetch = (async () => {
+  const transientFetch = (async (_url: string, init?: RequestInit) => {
     calls += 1;
+    seenBodies.push(init?.body);
     if (calls < 2) {
       return new Response(JSON.stringify({ detail: 'Too Many Requests' }), {
         status: 429,
@@ -636,17 +638,37 @@ test('fetchWithRateLimitRetry retries transient 429s and throws graceful message
     return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
   }) as unknown as typeof fetch;
 
-  const res = await fetchWithRateLimitRetry('http://example.test/api/solve', undefined, {
-    fetchImpl: transientFetch,
-    maxRetries: 2,
-    baseDelayMs: 100,
-    sleepImpl: async (ms) => {
-      delays.push(ms);
+  const payloadBody = JSON.stringify({ event: { event_id: 'e1' } });
+  const res = await fetchWithRateLimitRetry(
+    'http://example.test/api/solve',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payloadBody },
+    {
+      fetchImpl: transientFetch,
+      maxRetries: 2,
+      baseDelayMs: 100,
+      sleepImpl: async (ms) => {
+        delays.push(ms);
+      },
     },
-  });
+  );
   assert.equal(res.status, 200);
   assert.equal(calls, 2);
   assert.deepEqual(delays, [1000]);
+  assert.deepEqual(seenBodies, [payloadBody, payloadBody]);
+
+  // 504 timeout must NOT be retried (no duplicate solve submission)
+  let timeoutCalls = 0;
+  const timeoutFetch = (async () => {
+    timeoutCalls += 1;
+    return new Response('Gateway Timeout', { status: 504 });
+  }) as unknown as typeof fetch;
+  const res504 = await fetchWithRateLimitRetry('http://example.test/api/solve', { method: 'POST' }, {
+    fetchImpl: timeoutFetch,
+    maxRetries: 2,
+    sleepImpl: async () => {},
+  });
+  assert.equal(res504.status, 504);
+  assert.equal(timeoutCalls, 1);
 
   const exhaustedFetch = (async () =>
     new Response('Too Many Requests', { status: 429 })) as unknown as typeof fetch;
