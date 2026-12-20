@@ -35,8 +35,8 @@ Resources:
         ThrottlingRateLimit: 10
       RouteSettings:
         "POST /api/solve":
-          ThrottlingBurstLimit: 3
-          ThrottlingRateLimit: 2
+          ThrottlingBurstLimit: 1
+          ThrottlingRateLimit: 0.25
       CorsConfiguration:
         AllowOrigins:
           - !Ref CorsAllowOrigin
