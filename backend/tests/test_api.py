@@ -14,7 +14,10 @@ client = TestClient(app)
 def test_health_and_sample():
     r_health = client.get("/api/health")
     assert r_health.status_code == 200
-    assert r_health.json() == {"status": "ok"}
+    health_data = r_health.json()
+    assert health_data["status"] == "ok"
+    assert health_data["max_solve_seconds_cap"] == 15.0
+    assert health_data["environment"] in {"local", "production"}
 
     r_sample = client.get("/api/sample?guests=10")
     assert r_sample.status_code == 200
@@ -312,3 +315,82 @@ def test_400_guest_csv_25_table_end_to_end_solve_and_validate():
     assert v["hard_violations"] == 0
     assert v["assigned_guests"] == 400
     assert v["tables_used"] == 25
+
+
+def test_cors_origins_local_vs_production(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.middleware.cors import CORSMiddleware
+    from backend.app.main import build_cors_kwargs, get_allowed_origins
+
+    monkeypatch.delenv("AWS_LAMBDA_FUNCTION_NAME", raising=False)
+    monkeypatch.delenv("SHAADI_ENV", raising=False)
+    monkeypatch.setenv("SHAADI_CORS_ORIGINS", "https://main.d3immsh481egrm.amplifyapp.com")
+
+    local_origins = get_allowed_origins()
+    assert "http://localhost:5173" in local_origins
+    assert "http://127.0.0.1:5173" in local_origins
+    assert "https://main.d3immsh481egrm.amplifyapp.com" in local_origins
+
+    local_app = FastAPI()
+    local_app.add_middleware(CORSMiddleware, **build_cors_kwargs())
+
+    @local_app.get("/api/health")
+    def _lh():
+        return {"status": "ok"}
+
+    local_client = TestClient(local_app)
+    r_local_ok = local_client.options(
+        "/api/health",
+        headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET"},
+    )
+    assert r_local_ok.headers.get("access-control-allow-origin") == "http://localhost:5173"
+
+    r_local_evil = local_client.options(
+        "/api/health",
+        headers={"Origin": "https://evil.example.com", "Access-Control-Request-Method": "GET"},
+    )
+    assert "access-control-allow-origin" not in r_local_evil.headers
+
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "shaadi-seating-solver-solver")
+    prod_origins = get_allowed_origins()
+    assert prod_origins == ["https://main.d3immsh481egrm.amplifyapp.com"]
+
+    cors_kwargs = build_cors_kwargs()
+    assert cors_kwargs["allow_credentials"] is False
+    assert cors_kwargs["allow_methods"] == ["GET", "POST", "OPTIONS"]
+    assert cors_kwargs["allow_headers"] == ["Content-Type", "Authorization"]
+
+    test_app = FastAPI()
+    test_app.add_middleware(CORSMiddleware, **cors_kwargs)
+
+    @test_app.get("/api/health")
+    def _h():
+        return {"status": "ok"}
+
+    prod_client = TestClient(test_app)
+    r_local = prod_client.options(
+        "/api/health",
+        headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET"},
+    )
+    assert "access-control-allow-origin" not in r_local.headers
+
+    r_amp = prod_client.options(
+        "/api/health",
+        headers={
+            "Origin": "https://main.d3immsh481egrm.amplifyapp.com",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert r_amp.headers.get("access-control-allow-origin") == "https://main.d3immsh481egrm.amplifyapp.com"
+
+
+def test_health_reflects_configured_cap_and_environment(monkeypatch):
+    monkeypatch.setenv("SHAADI_MAX_SOLVE_SECONDS", "12")
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "shaadi-seating-solver-solver")
+    r = client.get("/api/health")
+    assert r.status_code == 200
+    assert r.json() == {
+        "status": "ok",
+        "max_solve_seconds_cap": 12.0,
+        "environment": "production",
+    }

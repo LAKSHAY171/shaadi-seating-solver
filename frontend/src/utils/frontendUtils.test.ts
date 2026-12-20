@@ -14,6 +14,8 @@ import {
   shouldConfirmStudioDemoSwitch,
 } from './storage.ts';
 import type { ShaadiSeatingInput, ShaadiSeatingOutput } from '../types/seating.ts';
+import { fetchWithRateLimitRetry, SOLVE_RETRY_OPTIONS } from '../api/client.ts';
+import { getEffectiveSolveCapNotice, getSolverStatusSummary } from './solverDisplay.ts';
 
 function makeSampleInput(): ShaadiSeatingInput {
   return {
@@ -618,4 +620,140 @@ test('getMatchingTableIds filters by family, side, attributes, conflicts, and qu
     side: 'groom',
   });
   assert.deepEqual([...famMatches], ['T2']);
+});
+
+test('fetchWithRateLimitRetry retries transient 429s, preserves payload, and does not retry 5xx', async () => {
+  const delays: number[] = [];
+  const seenBodies: unknown[] = [];
+  let calls = 0;
+  const transientFetch = (async (_url: string, init?: RequestInit) => {
+    calls += 1;
+    seenBodies.push(init?.body);
+    if (calls < 2) {
+      return new Response(JSON.stringify({ detail: 'Too Many Requests' }), {
+        status: 429,
+        headers: { 'Retry-After': '1' },
+      });
+    }
+    return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
+  }) as unknown as typeof fetch;
+
+  const payloadBody = JSON.stringify({ event: { event_id: 'e1' } });
+  const res = await fetchWithRateLimitRetry(
+    'http://example.test/api/solve',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payloadBody },
+    {
+      fetchImpl: transientFetch,
+      maxRetries: 2,
+      baseDelayMs: 100,
+      sleepImpl: async (ms) => {
+        delays.push(ms);
+      },
+    },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(calls, 2);
+  assert.deepEqual(delays, [1000]);
+  assert.deepEqual(seenBodies, [payloadBody, payloadBody]);
+
+  // 500, 504, and network errors must NOT be retried (no duplicate solve submission)
+  for (const status of [500, 504]) {
+    let errCalls = 0;
+    const errFetch = (async () => {
+      errCalls += 1;
+      return new Response('Server Error', { status });
+    }) as unknown as typeof fetch;
+    const errRes = await fetchWithRateLimitRetry('http://example.test/api/solve', { method: 'POST' }, {
+      ...SOLVE_RETRY_OPTIONS,
+      fetchImpl: errFetch,
+      sleepImpl: async () => {},
+    });
+    assert.equal(errRes.status, status);
+    assert.equal(errCalls, 1);
+  }
+
+  let netCalls = 0;
+  const netErrFetch = (async () => {
+    netCalls += 1;
+    throw new TypeError('Failed to fetch');
+  }) as unknown as typeof fetch;
+  await assert.rejects(
+    () =>
+      fetchWithRateLimitRetry('http://example.test/api/solve', { method: 'POST' }, {
+        ...SOLVE_RETRY_OPTIONS,
+        fetchImpl: netErrFetch,
+        sleepImpl: async () => {},
+      }),
+    /Failed to fetch/,
+  );
+  assert.equal(netCalls, 1);
+
+  // Solve-specific 0.25 rps retry timing: 4.2s..5.2s + jitter without Retry-After, and Retry-After: 5 respected
+  const solveDelays: number[] = [];
+  let solveCalls = 0;
+  const solveRateFetch = (async () => {
+    solveCalls += 1;
+    if (solveCalls <= 2) {
+      return new Response('Too Many Requests', { status: 429 });
+    }
+    return new Response(JSON.stringify({ status: 'OPTIMAL' }), { status: 200 });
+  }) as unknown as typeof fetch;
+  const solveOk = await fetchWithRateLimitRetry(
+    'http://example.test/api/solve',
+    { method: 'POST', body: payloadBody },
+    {
+      ...SOLVE_RETRY_OPTIONS,
+      fetchImpl: solveRateFetch,
+      randomImpl: () => 0.5,
+      sleepImpl: async (ms) => {
+        solveDelays.push(ms);
+      },
+    },
+  );
+  assert.equal(solveOk.status, 200);
+  assert.equal(solveCalls, 3);
+  assert.deepEqual(solveDelays, [4500, 5500]);
+
+  const raDelays: number[] = [];
+  let raCalls = 0;
+  const retryAfterFetch = (async () => {
+    raCalls += 1;
+    if (raCalls === 1) {
+      return new Response('Too Many Requests', { status: 429, headers: { 'Retry-After': '5' } });
+    }
+    return new Response('{}', { status: 200 });
+  }) as unknown as typeof fetch;
+  await fetchWithRateLimitRetry('http://example.test/api/solve', { method: 'POST' }, {
+    ...SOLVE_RETRY_OPTIONS,
+    fetchImpl: retryAfterFetch,
+    sleepImpl: async (ms) => {
+      raDelays.push(ms);
+    },
+  });
+  assert.deepEqual(raDelays, [5000]);
+
+  const exhaustedFetch = (async () =>
+    new Response('Too Many Requests', { status: 429 })) as unknown as typeof fetch;
+  await assert.rejects(
+    () =>
+      fetchWithRateLimitRetry('http://example.test/api/solve', undefined, {
+        fetchImpl: exhaustedFetch,
+        maxRetries: 1,
+        baseDelayMs: 50,
+        sleepImpl: async () => {},
+      }),
+    /HTTP 429/,
+  );
+});
+
+test('solverDisplay communicates 15s production cap and FEASIBLE vs OPTIMAL clarity', () => {
+  assert.equal(getEffectiveSolveCapNotice(15, 15), null);
+  assert.equal(getEffectiveSolveCapNotice(10, 15), null);
+  assert.equal(getEffectiveSolveCapNotice(25, 15), 'Server caps runtime at 15s');
+
+  const optimal = getSolverStatusSummary('OPTIMAL', false);
+  const feasible = getSolverStatusSummary('FEASIBLE', false);
+  assert.match(optimal, /Proven global minimum/i);
+  assert.match(feasible, /optimality was not proven/i);
+  assert.match(feasible, /15s cloud cap/i);
 });
