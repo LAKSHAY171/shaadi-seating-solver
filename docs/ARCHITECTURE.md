@@ -1,11 +1,11 @@
 # Architecture Overview — Shaadi Seating Solver (MVP)
 
 ## Stack & Responsibilities
-- **Frontend:** React + TypeScript + Vite (planned AWS Amplify deployment; currently runs locally via Vite)
-- **Backend:** Python 3.11 (FastAPI locally; AWS Lambda via AWS SAM is planned deployment infrastructure, not yet deployed)
+- **Frontend:** React + TypeScript + Vite, deployed on AWS Amplify Hosting; local Vite remains available for development.
+- **Backend:** Python 3.11 FastAPI deployed as an ARM64 container on AWS Lambda via AWS SAM; also runnable locally with Uvicorn.
 - **Solver:** Google OR-Tools `9.15.6755` CP-SAT (`backend/solver/`), kept strictly independent of AWS-specific code behind `solve(wedding_input) -> SeatingResult` so it is 100% testable locally before deployment.
-- **Storage (Planned):** Amazon S3 (uploaded CSVs/exports) + Amazon DynamoDB (events, constraints, solutions) — not yet deployed; browser drafts currently use browser-local `localStorage` only.
-- **API (Planned):** Amazon API Gateway (HTTP API) — not yet deployed; local development calls FastAPI directly.
+- **Storage:** Browser drafts use browser-local `localStorage`. S3, DynamoDB, Bedrock and Step Functions are not used in this MVP.
+- **API:** Amazon API Gateway HTTP API fronts the deployed Lambda function; local development calls FastAPI directly.
 
 ## Canonical Data Contracts
 - Input contract: `schemas/seating_input.schema.json`
