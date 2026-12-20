@@ -54,6 +54,31 @@ def build_cors_kwargs() -> dict[str, Any]:
 
 DEFAULT_MAX_BODY_BYTES = 1_048_576  # 1 MiB
 DEFAULT_SERVER_SOLVE_CAP_SECONDS = 15.0
+DEFAULT_SOLVER_NUM_WORKERS = 4
+
+
+def _get_max_body_bytes() -> int:
+    """Parse SHAADI_MAX_BODY_BYTES safely, falling back to DEFAULT_MAX_BODY_BYTES."""
+    raw = os.environ.get("SHAADI_MAX_BODY_BYTES")
+    if raw is None:
+        return DEFAULT_MAX_BODY_BYTES
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return DEFAULT_MAX_BODY_BYTES
+    return parsed if parsed >= 1 else DEFAULT_MAX_BODY_BYTES
+
+
+def _get_solver_num_workers() -> int:
+    """Parse SHAADI_SOLVER_NUM_WORKERS safely, clamped to [1, 16]."""
+    raw = os.environ.get("SHAADI_SOLVER_NUM_WORKERS")
+    if raw is None:
+        return DEFAULT_SOLVER_NUM_WORKERS
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return DEFAULT_SOLVER_NUM_WORKERS
+    return max(1, min(16, parsed))
 
 app = FastAPI(title="Shaadi Seating Solver API", version="1.0.0")
 
@@ -63,7 +88,7 @@ app.add_middleware(CORSMiddleware, **build_cors_kwargs())
 @app.middleware("http")
 async def enforce_request_size_limit(request: Request, call_next: Any) -> Any:
     """Reject oversized request bodies with HTTP 413 instead of unbounded memory reads."""
-    max_bytes = int(os.environ.get("SHAADI_MAX_BODY_BYTES", str(DEFAULT_MAX_BODY_BYTES)))
+    max_bytes = _get_max_body_bytes()
     content_length = request.headers.get("content-length")
     if content_length is not None:
         try:
@@ -133,7 +158,7 @@ def _apply_server_solve_cap(payload: dict[str, Any]) -> dict[str, Any]:
     if requested is None:
         return {**payload, "event": {**event, "max_solve_seconds": cap}}
 
-    if isinstance(requested, (int, float)) and not isinstance(requested, bool) and requested >= 1:
+    if isinstance(requested, (int, float)) and not isinstance(requested, bool) and 1 <= requested <= 25:
         return {**payload, "event": {**event, "max_solve_seconds": min(float(requested), cap)}}
 
     return payload
@@ -161,7 +186,7 @@ def get_sample(guests: int = Query(default=10, ge=10, le=400)) -> dict[str, Any]
 @app.post("/api/solve")
 def solve_seating(payload: dict[str, Any]) -> dict[str, Any]:
     """Run the CP-SAT solver with server-configured worker count and solve-time cap."""
-    workers = int(os.environ.get("SHAADI_SOLVER_NUM_WORKERS", "4"))
+    workers = _get_solver_num_workers()
     capped_payload = _apply_server_solve_cap(payload)
     return solve(capped_payload, server_num_workers=workers)
 
