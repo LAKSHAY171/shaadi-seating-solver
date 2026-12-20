@@ -107,5 +107,5 @@ Record the CloudFormation output **`ApiEndpoint`** (e.g., `https://<api-id>.exec
 
 - **Concurrency & Throttling:** No Lambda reserved concurrency is configured. The initial value of 5 caused CloudFormation rollback because the account concurrency quota required at least 10 unreserved concurrent executions. API Gateway throttling is configured at 20 burst / 10 requests per second. Monitor actual concurrency and adjust only after reviewing the account quota.
 - **Log Retention:** `ShaadiSolverLogGroup` expires logs after `14` days.
-- **Cost & Credits:** Treat pre-deployment cost estimates as provisional; verify regional pricing for Lambda (`arm64`), API Gateway HTTP API, ECR image storage, CloudWatch Logs, and Amplify Hosting, and confirm promotional/Free Plan credit eligibility in **AWS Billing** before deploying.
+- **Cost & Credits:** Monitor actual usage and charges in **AWS Billing** for Lambda (`arm64`), API Gateway HTTP API, ECR image storage, CloudWatch Logs, and Amplify Hosting, and confirm promotional/Free Plan credit coverage remains active.
 - **Live Demo:** Use the Amplify frontend URL above. Keep the local FastAPI + Vite setup ready as a fallback. Check `GET /api/health` before recording or judging.
