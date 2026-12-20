@@ -16,6 +16,14 @@ import {
 import type { ShaadiSeatingInput, ShaadiSeatingOutput } from '../types/seating.ts';
 import { fetchWithRateLimitRetry, SOLVE_RETRY_OPTIONS } from '../api/client.ts';
 import { getEffectiveSolveCapNotice, getSolverStatusSummary } from './solverDisplay.ts';
+import {
+  loadPackageSelection,
+  recommendPackage,
+  savePackageSelection,
+  type PackageSelection,
+} from './vapiPackages.ts';
+import { applyTheme, loadTheme, saveTheme, THEME_STORAGE_KEY } from './theme.ts';
+import { executeVapiToolCall, type VapiToolContext } from './vapiTools.ts';
 
 function makeSampleInput(): ShaadiSeatingInput {
   return {
@@ -756,4 +764,217 @@ test('solverDisplay communicates 15s production cap and FEASIBLE vs OPTIMAL clar
   assert.match(optimal, /Proven global minimum/i);
   assert.match(feasible, /optimality was not proven/i);
   assert.match(feasible, /15s cloud cap/i);
+});
+
+test('recommendPackage enforces 100/200/400 commercial packages and rejects >400 or <1', () => {
+  for (const [count, expectedCap, expectedId] of [
+    [1, 100, 'PACKAGE_A'],
+    [76, 100, 'PACKAGE_A'],
+    [100, 100, 'PACKAGE_A'],
+    [101, 200, 'PACKAGE_B'],
+    [150, 200, 'PACKAGE_B'],
+    [200, 200, 'PACKAGE_B'],
+    [201, 400, 'PACKAGE_C'],
+    [300, 400, 'PACKAGE_C'],
+    [400, 400, 'PACKAGE_C'],
+  ] as const) {
+    const res = recommendPackage(count);
+    assert.equal(res.supported, true);
+    if (res.supported) {
+      assert.equal(res.package_id, expectedId);
+      assert.equal(res.package_capacity, expectedCap);
+      assert.equal(res.actual_guest_count, count);
+      assert.equal(res.unused_package_capacity, expectedCap - count);
+    }
+  }
+
+  assert.equal(recommendPackage(0).supported, false);
+  assert.equal(recommendPackage(-5).supported, false);
+  assert.equal(recommendPackage(401).supported, false);
+});
+
+test('executeVapiToolCall validates tools, enforces CSV and confirmation gates, and invokes solve', async () => {
+  let state = makeSampleInput();
+  state = { ...state, guests: [] }; // Start with no CSV uploaded
+  let pkg: PackageSelection | null = null;
+  let confirmed = false;
+  let solveCalls = 0;
+
+  const ctx: VapiToolContext = {
+    getInput: () => state,
+    getPackageSelection: () => pkg,
+    isOrganiserConfirmed: () => confirmed,
+    setPackageSelection: (next) => {
+      pkg = next;
+    },
+    updateInput: (updater) => {
+      confirmed = false;
+      state = updater(state);
+    },
+    runSolve: async () => {
+      solveCalls += 1;
+      return makeOutput(['G1', 'G2'], ['G3']);
+    },
+  };
+
+  // 1. select_package keeps actual_guest_count=76 separate from package_capacity=100, zero fake guests
+  const selRes = await executeVapiToolCall('select_package', { actual_guest_count: 76 }, ctx);
+  assert.equal(selRes.ok, true);
+  assert.equal(pkg?.actual_guest_count, 76);
+  assert.equal(pkg?.package_capacity, 100);
+  assert.equal(state.guests.length, 0);
+
+  // 2. configure_event & configure_tables validation
+  const evRes = await executeVapiToolCall('configure_event', { name: 'Mehta Wedding' }, ctx);
+  assert.equal(evRes.ok, true);
+  assert.equal(state.event.name, 'Mehta Wedding');
+
+  const badTableRes = await executeVapiToolCall(
+    'configure_tables',
+    { tables: [{ capacity: 25, zone: 'main_hall' }] },
+    ctx,
+  );
+  assert.equal(badTableRes.ok, false);
+
+  const okTableRes = await executeVapiToolCall(
+    'configure_tables',
+    {
+      tables: [
+        { table_id: 'T1', capacity: 8, zone: 'stage_front', wheelchair_accessible: true },
+        { table_id: 'T2', capacity: 8, zone: 'main_hall', wheelchair_accessible: false },
+      ],
+    },
+    ctx,
+  );
+  assert.equal(okTableRes.ok, true);
+  assert.equal(state.tables.length, 2);
+
+  // 3. check_csv_status reports false before CSV upload; run_seating_solver is blocked
+  const csvBefore = await executeVapiToolCall('check_csv_status', {}, ctx);
+  assert.equal(csvBefore.csv_uploaded, false);
+  const blockedNoCsv = await executeVapiToolCall('run_seating_solver', {}, ctx);
+  assert.equal(blockedNoCsv.ok, false);
+  assert.match(String(blockedNoCsv.error), /CSV/i);
+  assert.equal(solveCalls, 0);
+
+  // 4. Simulate CSV upload (3 guests vs expected 76 -> mismatch detected)
+  state = { ...state, guests: makeSampleInput().guests };
+  const csvAfter = await executeVapiToolCall('check_csv_status', {}, ctx);
+  assert.equal(csvAfter.csv_uploaded, true);
+  assert.equal(csvAfter.uploaded_guest_count, 3);
+  assert.equal(csvAfter.matches_expected_count, false);
+
+  // 5. add_constraints rejects unknown guest ID and accepts valid guest IDs
+  const badConstraint = await executeVapiToolCall(
+    'add_constraints',
+    { must_together: [{ guest_a: 'G1', guest_b: 'G_UNKNOWN' }] },
+    ctx,
+  );
+  assert.equal(badConstraint.ok, false);
+
+  const okConstraint = await executeVapiToolCall(
+    'add_constraints',
+    { must_separate: [{ guest_a: 'G1', guest_b: 'G3' }] },
+    ctx,
+  );
+  assert.equal(okConstraint.ok, true);
+  assert.equal(state.constraints.must_separate.length, 1);
+
+  // 6. get_review_summary & confirmation gate
+  const summaryUnconfirmed = await executeVapiToolCall('get_review_summary', {}, ctx);
+  assert.equal(summaryUnconfirmed.ready_to_solve, false);
+  assert.match(String(summaryUnconfirmed.next_step), /tick the confirmation checkbox/i);
+  const blockedUnconfirmed = await executeVapiToolCall('run_seating_solver', {}, ctx);
+  assert.equal(blockedUnconfirmed.ok, false);
+  assert.match(String(blockedUnconfirmed.error), /tick the confirmation checkbox/i);
+  assert.equal(solveCalls, 0);
+
+  // 7. After organiser confirms, run_seating_solver invokes genuine solve flow
+  confirmed = true;
+  const solved = await executeVapiToolCall('run_seating_solver', {}, ctx);
+  assert.equal(solved.ok, true);
+  assert.equal(solveCalls, 1);
+  assert.equal(solved.status, 'OPTIMAL');
+  assert.equal(solved.assigned_guests, 3);
+  assert.equal(solved.tables_used, 2);
+});
+
+test('savePackageSelection and loadPackageSelection persist safely and reject corrupted/stale data', () => {
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+  } as unknown as Storage;
+
+  const rec = recommendPackage(76);
+  assert.equal(rec.supported, true);
+  if (rec.supported) {
+    assert.equal(savePackageSelection(rec, mockStorage), true);
+    const loaded = loadPackageSelection(mockStorage);
+    assert.deepEqual(loaded, rec);
+  }
+
+  // Corrupted JSON -> null
+  store.set('shaadi_seating_package_v1', '{bad-json');
+  assert.equal(loadPackageSelection(mockStorage), null);
+
+  // Mismatched capacity/version -> null
+  store.set(
+    'shaadi_seating_package_v1',
+    JSON.stringify({
+      version: 1,
+      packageSelection: {
+        supported: true,
+        package_id: 'PACKAGE_A',
+        package_name: 'Package A (100 Seats)',
+        actual_guest_count: 150,
+        package_capacity: 100,
+        unused_package_capacity: -50,
+      },
+    }),
+  );
+  assert.equal(loadPackageSelection(mockStorage), null);
+
+  // Clearing with null removes item
+  assert.equal(savePackageSelection(null, mockStorage), true);
+  assert.equal(loadPackageSelection(mockStorage), null);
+});
+
+test('theme persistence defaults to light, handles invalid/unavailable storage, and applies data-theme', () => {
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  } as unknown as Storage;
+
+  assert.equal(loadTheme(mockStorage), 'light');
+  assert.equal(saveTheme('dark', mockStorage), true);
+  assert.equal(store.get(THEME_STORAGE_KEY), 'dark');
+  assert.equal(loadTheme(mockStorage), 'dark');
+
+  store.set(THEME_STORAGE_KEY, 'neon-invalid');
+  assert.equal(loadTheme(mockStorage), 'light');
+
+  const failingStorage = {
+    getItem: () => {
+      throw new Error('SecurityError');
+    },
+    setItem: () => {
+      throw new Error('QuotaExceededError');
+    },
+  } as unknown as Storage;
+  assert.equal(loadTheme(failingStorage), 'light');
+  assert.equal(saveTheme('dark', failingStorage), false);
+
+  const mockRoot = { dataset: {}, style: {} } as unknown as HTMLElement;
+  applyTheme('dark', mockRoot);
+  assert.equal(mockRoot.dataset.theme, 'dark');
+  assert.equal(mockRoot.style.colorScheme, 'dark');
 });

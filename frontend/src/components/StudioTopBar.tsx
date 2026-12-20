@@ -1,4 +1,6 @@
 import type { ShaadiSeatingInput, ShaadiSeatingOutput } from '../types/seating';
+import type { ThemeMode } from '../utils/theme';
+import { ThemeToggle } from './ThemeToggle';
 import {
   DEFAULT_SERVER_SOLVE_CAP_SECONDS,
   getEffectiveSolveCapNotice,
@@ -15,6 +17,10 @@ interface StudioTopBarProps {
   isDemoMode: boolean;
   demoLabel: string | null;
   activeDrawer: StudioDrawer;
+  voiceOpen?: boolean;
+  onToggleVoice?: () => void;
+  theme?: ThemeMode;
+  onToggleTheme?: () => void;
   solving: boolean;
   busy?: boolean;
   onToggleDrawer: (drawer: StudioDrawer) => void;
@@ -32,6 +38,10 @@ export function StudioTopBar({
   isDemoMode,
   demoLabel,
   activeDrawer,
+  voiceOpen = false,
+  onToggleVoice,
+  theme = 'light',
+  onToggleTheme,
   solving,
   busy = false,
   onToggleDrawer,
@@ -93,6 +103,17 @@ export function StudioTopBar({
           >
             Tables &amp; Rules ({input.tables.length})
           </button>
+          {onToggleVoice && (
+            <button
+              type="button"
+              className={`nav-pill ${voiceOpen ? 'active' : ''}`}
+              aria-expanded={voiceOpen}
+              onClick={onToggleVoice}
+            >
+              AI Concierge
+            </button>
+          )}
+          {onToggleTheme && <ThemeToggle theme={theme} onToggle={onToggleTheme} />}
 
           <label htmlFor="demo-scenario-select" className="visually-hidden">
             Load demo scenario
