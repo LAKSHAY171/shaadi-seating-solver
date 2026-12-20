@@ -60,7 +60,6 @@ Resources:
         - arm64
       MemorySize: 3008
       Timeout: 25
-      ReservedConcurrentExecutions: 5
       Environment:
         Variables:
           SHAADI_SOLVER_NUM_WORKERS: !Ref SolverWorkers
