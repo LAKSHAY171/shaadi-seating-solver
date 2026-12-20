@@ -15,6 +15,7 @@ import {
 } from './storage.ts';
 import type { ShaadiSeatingInput, ShaadiSeatingOutput } from '../types/seating.ts';
 import { fetchWithRateLimitRetry } from '../api/client.ts';
+import { getEffectiveSolveCapNotice, getSolverStatusSummary } from './solverDisplay.ts';
 
 function makeSampleInput(): ShaadiSeatingInput {
   return {
@@ -659,4 +660,16 @@ test('fetchWithRateLimitRetry retries transient 429s and throws graceful message
       }),
     /HTTP 429/,
   );
+});
+
+test('solverDisplay communicates 15s production cap and FEASIBLE vs OPTIMAL clarity', () => {
+  assert.equal(getEffectiveSolveCapNotice(15, 15), null);
+  assert.equal(getEffectiveSolveCapNotice(10, 15), null);
+  assert.equal(getEffectiveSolveCapNotice(25, 15), 'Server caps runtime at 15s');
+
+  const optimal = getSolverStatusSummary('OPTIMAL', false);
+  const feasible = getSolverStatusSummary('FEASIBLE', false);
+  assert.match(optimal, /Proven global minimum/i);
+  assert.match(feasible, /optimality was not proven/i);
+  assert.match(feasible, /15s cloud cap/i);
 });

@@ -58,6 +58,20 @@ export async function fetchWithRateLimitRetry(
   throw new Error(RATE_LIMIT_MESSAGE);
 }
 
+export interface HealthResponse {
+  status: string;
+  max_solve_seconds_cap?: number;
+  environment?: 'local' | 'production';
+}
+
+export async function fetchHealth(): Promise<HealthResponse> {
+  const res = await fetchWithRateLimitRetry(`${API_BASE}/api/health`, undefined, { maxRetries: 1 });
+  if (!res.ok) {
+    throw new Error(`Health check failed (${res.status})`);
+  }
+  return res.json();
+}
+
 export async function fetchSampleEvent(guests = 10): Promise<ShaadiSeatingInput> {
   const res = await fetchWithRateLimitRetry(`${API_BASE}/api/sample?guests=${guests}`);
   if (!res.ok) {

@@ -1,10 +1,16 @@
 import type { ShaadiSeatingInput, ShaadiSeatingOutput } from '../types/seating';
+import {
+  DEFAULT_SERVER_SOLVE_CAP_SECONDS,
+  getEffectiveSolveCapNotice,
+  getSolverStatusSummary,
+} from '../utils/solverDisplay';
 
 export type StudioDrawer = 'none' | 'guests' | 'tables';
 
 interface StudioTopBarProps {
   input: ShaadiSeatingInput;
   output: ShaadiSeatingOutput | null;
+  serverSolveCap?: number;
   isManuallyEdited?: boolean;
   isDemoMode: boolean;
   demoLabel: string | null;
@@ -21,6 +27,7 @@ interface StudioTopBarProps {
 export function StudioTopBar({
   input,
   output,
+  serverSolveCap = DEFAULT_SERVER_SOLVE_CAP_SECONDS,
   isManuallyEdited = false,
   isDemoMode,
   demoLabel,
@@ -59,8 +66,11 @@ export function StudioTopBar({
             </span>
           ) : (
             output && (
-              <span className={`status-pill status-${output.status.toLowerCase()}`}>
-                {output.status}
+              <span
+                className={`status-pill status-${output.status.toLowerCase()}`}
+                title={getSolverStatusSummary(output.status, output.relaxation_applied)}
+              >
+                {output.status === 'FEASIBLE' ? 'FEASIBLE · Time-Capped' : output.status}
               </span>
             )
           )}
@@ -129,6 +139,7 @@ export function StudioTopBar({
             type="number"
             min={1}
             max={25}
+            title={`Solve time budget in seconds (server enforces a ${serverSolveCap}s cap in production)`}
             value={input.event.max_solve_seconds ?? 15}
             onChange={(e) =>
               onUpdateEvent({
@@ -136,6 +147,14 @@ export function StudioTopBar({
               })
             }
           />
+          {getEffectiveSolveCapNotice(input.event.max_solve_seconds, serverSolveCap) && (
+            <small
+              className="cap-hint"
+              title={`Production server caps solve runtime at ${serverSolveCap}s to stay within API Gateway/Lambda timeouts.`}
+            >
+              {getEffectiveSolveCapNotice(input.event.max_solve_seconds, serverSolveCap)}
+            </small>
+          )}
         </div>
 
         <div className="field-checkbox">

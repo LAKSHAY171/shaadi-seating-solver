@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { fetchSampleEvent, solveSeating, validateManualAssignment } from './api/client';
+import { fetchHealth, fetchSampleEvent, solveSeating, validateManualAssignment } from './api/client';
+import { DEFAULT_SERVER_SOLVE_CAP_SECONDS } from './utils/solverDisplay';
 import { EntryScreen } from './components/EntryScreen';
 import { GuestsPanel } from './components/GuestsPanel';
 import { IntelligencePanel } from './components/IntelligencePanel';
@@ -112,6 +113,7 @@ export function App() {
     initialDraft?.input ?? createBlankEvent(),
   );
   const [output, setOutput] = useState<ShaadiSeatingOutput | null>(initialDraft?.output ?? null);
+  const [serverSolveCap, setServerSolveCap] = useState<number>(DEFAULT_SERVER_SOLVE_CAP_SECONDS);
   const [manualEdit, setManualEdit] = useState<ManualEditState | null>(
     initialDraft?.manualEdit ?? null,
   );
@@ -161,6 +163,23 @@ export function App() {
     }, 400);
     return () => window.clearTimeout(timer);
   }, [inStudio, input, output, manualEdit, isDemoMode, demoLabel]);
+
+  // Discover effective server solve-time cap from /api/health
+  useEffect(() => {
+    let active = true;
+    fetchHealth()
+      .then((h) => {
+        if (active && typeof h.max_solve_seconds_cap === 'number' && h.max_solve_seconds_cap > 0) {
+          setServerSolveCap(h.max_solve_seconds_cap);
+        }
+      })
+      .catch(() => {
+        // Keep default 15s cap if backend is temporarily unreachable on initial mount.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Sync native <dialog> slide-over drawer with activeDrawer state
   useEffect(() => {
@@ -344,6 +363,7 @@ export function App() {
       <StudioTopBar
         input={input}
         output={output}
+        serverSolveCap={serverSolveCap}
         isManuallyEdited={manualEdit !== null}
         isDemoMode={isDemoMode}
         demoLabel={demoLabel}

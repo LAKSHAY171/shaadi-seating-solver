@@ -9,6 +9,7 @@ import type {
   TableConfig,
 } from '../types/seating';
 import { computeMergedUnits } from '../utils/units';
+import { getSolverStatusSummary } from '../utils/solverDisplay';
 
 interface IntelligencePanelProps {
   tables: TableConfig[];
@@ -33,23 +34,7 @@ const ZONE_LABELS: Record<string, string> = {
 };
 
 function explainStatus(status: ShaadiSeatingOutput['status'], relaxed: boolean): string {
-  if (status === 'OPTIMAL') {
-    return relaxed
-      ? 'OPTIMAL (Relaxed) — Proven minimum penalty for the relaxed objective; one or more relaxable hard constraints were relaxed.'
-      : 'OPTIMAL — Proven global minimum soft penalty with zero hard violations.';
-  }
-  if (status === 'FEASIBLE') {
-    return relaxed
-      ? 'FEASIBLE (Relaxed) — Valid relaxed arrangement found within the time budget (optimality not proven).'
-      : 'FEASIBLE — Valid arrangement found within the time budget (optimality not proven).';
-  }
-  if (status === 'INFEASIBLE') {
-    return 'INFEASIBLE — No valid arrangement exists under the active non-relaxable constraints.';
-  }
-  if (status === 'UNKNOWN') {
-    return 'UNKNOWN — Time budget reached before finding a solution.';
-  }
-  return 'INVALID_INPUT — Structural or reference validation failed before solving.';
+  return getSolverStatusSummary(status, relaxed);
 }
 
 export function IntelligencePanel({

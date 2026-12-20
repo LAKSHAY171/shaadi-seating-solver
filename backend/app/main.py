@@ -140,9 +140,13 @@ def _apply_server_solve_cap(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 @app.get("/api/health")
-def health() -> dict[str, str]:
-    """Liveness check."""
-    return {"status": "ok"}
+def health() -> dict[str, Any]:
+    """Liveness check and effective server runtime configuration."""
+    return {
+        "status": "ok",
+        "max_solve_seconds_cap": _get_server_solve_cap(),
+        "environment": "production" if _is_production_runtime() else "local",
+    }
 
 
 @app.get("/api/sample")

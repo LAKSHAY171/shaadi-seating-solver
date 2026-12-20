@@ -1232,3 +1232,12 @@ td {
     grid-template-columns: 1fr;
   }
 }
+
+.cap-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.72rem;
+  line-height: 1.2;
+  color: var(--accent-burgundy, #7a2e3a);
+  white-space: nowrap;
+}

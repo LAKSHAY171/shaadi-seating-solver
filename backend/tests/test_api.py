@@ -14,7 +14,10 @@ client = TestClient(app)
 def test_health_and_sample():
     r_health = client.get("/api/health")
     assert r_health.status_code == 200
-    assert r_health.json() == {"status": "ok"}
+    health_data = r_health.json()
+    assert health_data["status"] == "ok"
+    assert health_data["max_solve_seconds_cap"] == 15.0
+    assert health_data["environment"] in {"local", "production"}
 
     r_sample = client.get("/api/sample?guests=10")
     assert r_sample.status_code == 200
