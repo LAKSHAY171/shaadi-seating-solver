@@ -9,6 +9,7 @@ import { TablesConstraintsPanel } from './components/TablesConstraintsPanel';
 import { VenueBlueprint } from './components/VenueBlueprint';
 import { VoiceConciergePanel } from './components/VoiceConciergePanel';
 import { loadPackageSelection, savePackageSelection, type PackageSelection } from './utils/vapiPackages';
+import { applyTheme, loadTheme, saveTheme, THEME_STORAGE_KEY, type ThemeMode } from './utils/theme';
 import type {
   GuestConfig,
   ManualEditState,
@@ -121,6 +122,7 @@ export function App() {
   );
   const [organiserConfirmed, setOrganiserConfirmed] = useState<boolean>(false);
   const [voiceOpen, setVoiceOpen] = useState<boolean>(true);
+  const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
   const [manualEdit, setManualEdit] = useState<ManualEditState | null>(
     initialDraft?.manualEdit ?? null,
   );
@@ -171,6 +173,23 @@ export function App() {
     }, 400);
     return () => window.clearTimeout(timer);
   }, [inStudio, input, output, manualEdit, isDemoMode, demoLabel]);
+
+  useEffect(() => {
+    applyTheme(theme);
+    saveTheme(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === THEME_STORAGE_KEY) {
+        setTheme(loadTheme());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  const toggleTheme = () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
 
   useEffect(() => {
     savePackageSelection(packageSelection);
@@ -331,6 +350,8 @@ export function App() {
           </div>
         )}
         <EntryScreen
+          theme={theme}
+          onToggleTheme={toggleTheme}
           savedDraft={savedDraftInfo}
           draftNotice={draftNotice}
           storageError={storageError}
@@ -385,6 +406,8 @@ export function App() {
         activeDrawer={activeDrawer}
         voiceOpen={voiceOpen}
         onToggleVoice={() => setVoiceOpen((v) => !v)}
+        theme={theme}
+        onToggleTheme={toggleTheme}
         solving={solving}
         busy={validatingMove}
         onToggleDrawer={setActiveDrawer}

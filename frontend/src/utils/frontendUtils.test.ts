@@ -22,6 +22,7 @@ import {
   savePackageSelection,
   type PackageSelection,
 } from './vapiPackages.ts';
+import { applyTheme, loadTheme, saveTheme, THEME_STORAGE_KEY } from './theme.ts';
 import { executeVapiToolCall, type VapiToolContext } from './vapiTools.ts';
 
 function makeSampleInput(): ShaadiSeatingInput {
@@ -942,4 +943,38 @@ test('savePackageSelection and loadPackageSelection persist safely and reject co
   // Clearing with null removes item
   assert.equal(savePackageSelection(null, mockStorage), true);
   assert.equal(loadPackageSelection(mockStorage), null);
+});
+
+test('theme persistence defaults to light, handles invalid/unavailable storage, and applies data-theme', () => {
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  } as unknown as Storage;
+
+  assert.equal(loadTheme(mockStorage), 'light');
+  assert.equal(saveTheme('dark', mockStorage), true);
+  assert.equal(store.get(THEME_STORAGE_KEY), 'dark');
+  assert.equal(loadTheme(mockStorage), 'dark');
+
+  store.set(THEME_STORAGE_KEY, 'neon-invalid');
+  assert.equal(loadTheme(mockStorage), 'light');
+
+  const failingStorage = {
+    getItem: () => {
+      throw new Error('SecurityError');
+    },
+    setItem: () => {
+      throw new Error('QuotaExceededError');
+    },
+  } as unknown as Storage;
+  assert.equal(loadTheme(failingStorage), 'light');
+  assert.equal(saveTheme('dark', failingStorage), false);
+
+  const mockRoot = { dataset: {}, style: {} } as unknown as HTMLElement;
+  applyTheme('dark', mockRoot);
+  assert.equal(mockRoot.dataset.theme, 'dark');
+  assert.equal(mockRoot.style.colorScheme, 'dark');
 });
