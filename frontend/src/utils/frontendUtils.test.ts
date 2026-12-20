@@ -16,7 +16,12 @@ import {
 import type { ShaadiSeatingInput, ShaadiSeatingOutput } from '../types/seating.ts';
 import { fetchWithRateLimitRetry, SOLVE_RETRY_OPTIONS } from '../api/client.ts';
 import { getEffectiveSolveCapNotice, getSolverStatusSummary } from './solverDisplay.ts';
-import { recommendPackage, type PackageSelection } from './vapiPackages.ts';
+import {
+  loadPackageSelection,
+  recommendPackage,
+  savePackageSelection,
+  type PackageSelection,
+} from './vapiPackages.ts';
 import { executeVapiToolCall, type VapiToolContext } from './vapiTools.ts';
 
 function makeSampleInput(): ShaadiSeatingInput {
@@ -877,9 +882,10 @@ test('executeVapiToolCall validates tools, enforces CSV and confirmation gates, 
   // 6. get_review_summary & confirmation gate
   const summaryUnconfirmed = await executeVapiToolCall('get_review_summary', {}, ctx);
   assert.equal(summaryUnconfirmed.ready_to_solve, false);
+  assert.match(String(summaryUnconfirmed.next_step), /tick the confirmation checkbox/i);
   const blockedUnconfirmed = await executeVapiToolCall('run_seating_solver', {}, ctx);
   assert.equal(blockedUnconfirmed.ok, false);
-  assert.match(String(blockedUnconfirmed.error), /confirmation/i);
+  assert.match(String(blockedUnconfirmed.error), /tick the confirmation checkbox/i);
   assert.equal(solveCalls, 0);
 
   // 7. After organiser confirms, run_seating_solver invokes genuine solve flow
@@ -890,4 +896,50 @@ test('executeVapiToolCall validates tools, enforces CSV and confirmation gates, 
   assert.equal(solved.status, 'OPTIMAL');
   assert.equal(solved.assigned_guests, 3);
   assert.equal(solved.tables_used, 2);
+});
+
+test('savePackageSelection and loadPackageSelection persist safely and reject corrupted/stale data', () => {
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+  } as unknown as Storage;
+
+  const rec = recommendPackage(76);
+  assert.equal(rec.supported, true);
+  if (rec.supported) {
+    assert.equal(savePackageSelection(rec, mockStorage), true);
+    const loaded = loadPackageSelection(mockStorage);
+    assert.deepEqual(loaded, rec);
+  }
+
+  // Corrupted JSON -> null
+  store.set('shaadi_seating_package_v1', '{bad-json');
+  assert.equal(loadPackageSelection(mockStorage), null);
+
+  // Mismatched capacity/version -> null
+  store.set(
+    'shaadi_seating_package_v1',
+    JSON.stringify({
+      version: 1,
+      packageSelection: {
+        supported: true,
+        package_id: 'PACKAGE_A',
+        package_name: 'Package A (100 Seats)',
+        actual_guest_count: 150,
+        package_capacity: 100,
+        unused_package_capacity: -50,
+      },
+    }),
+  );
+  assert.equal(loadPackageSelection(mockStorage), null);
+
+  // Clearing with null removes item
+  assert.equal(savePackageSelection(null, mockStorage), true);
+  assert.equal(loadPackageSelection(mockStorage), null);
 });

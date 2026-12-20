@@ -294,7 +294,9 @@ export async function executeVapiToolCall(
         blockingReasons.push(`Seat demand (${totalSeats}) exceeds total table capacity (${totalCapacity}).`);
       }
       if (!confirmed) {
-        blockingReasons.push('Organiser has not yet confirmed the summary.');
+        blockingReasons.push(
+          "Organiser has not yet ticked the confirmation checkbox on the website. Ask the organiser to tick 'I confirm the package, tables, uploaded CSV guests, and constraints are ready to solve' in the Shaadi AI Concierge panel before calling run_seating_solver.",
+        );
       }
       return {
         ok: true,
@@ -317,6 +319,9 @@ export async function executeVapiToolCall(
         organiser_confirmed: confirmed,
         ready_to_solve: blockingReasons.length === 0,
         blocking_reasons: blockingReasons,
+        next_step: confirmed
+          ? 'Ready to run run_seating_solver.'
+          : "Explain the summary and ask the organiser to tick the confirmation checkbox on the website before solving.",
       };
     }
 
@@ -331,7 +336,8 @@ export async function executeVapiToolCall(
       if (!ctx.isOrganiserConfirmed()) {
         return {
           ok: false,
-          error: 'Organiser confirmation is required before solving. Review the summary and ask the organiser to confirm.',
+          error:
+            "Organiser confirmation is required before solving. Explain that the organiser must tick the confirmation checkbox ('I confirm the package, tables, uploaded CSV guests, and constraints are ready to solve') on the website, then try again.",
         };
       }
       if (input.tables.length === 0) {

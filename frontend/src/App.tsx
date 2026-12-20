@@ -8,7 +8,7 @@ import { StudioTopBar, type StudioDrawer } from './components/StudioTopBar';
 import { TablesConstraintsPanel } from './components/TablesConstraintsPanel';
 import { VenueBlueprint } from './components/VenueBlueprint';
 import { VoiceConciergePanel } from './components/VoiceConciergePanel';
-import type { PackageSelection } from './utils/vapiPackages';
+import { loadPackageSelection, savePackageSelection, type PackageSelection } from './utils/vapiPackages';
 import type {
   GuestConfig,
   ManualEditState,
@@ -116,7 +116,9 @@ export function App() {
   );
   const [output, setOutput] = useState<ShaadiSeatingOutput | null>(initialDraft?.output ?? null);
   const [serverSolveCap, setServerSolveCap] = useState<number>(DEFAULT_SERVER_SOLVE_CAP_SECONDS);
-  const [packageSelection, setPackageSelection] = useState<PackageSelection | null>(null);
+  const [packageSelection, setPackageSelection] = useState<PackageSelection | null>(() =>
+    loadPackageSelection(),
+  );
   const [organiserConfirmed, setOrganiserConfirmed] = useState<boolean>(false);
   const [voiceOpen, setVoiceOpen] = useState<boolean>(true);
   const [manualEdit, setManualEdit] = useState<ManualEditState | null>(
@@ -169,6 +171,10 @@ export function App() {
     }, 400);
     return () => window.clearTimeout(timer);
   }, [inStudio, input, output, manualEdit, isDemoMode, demoLabel]);
+
+  useEffect(() => {
+    savePackageSelection(packageSelection);
+  }, [packageSelection]);
 
   // Discover effective server solve-time cap from /api/health
   useEffect(() => {
@@ -350,6 +356,7 @@ export function App() {
               setSavedDraftInfo(null);
               setOutput(null);
               setManualEdit(null);
+              setPackageSelection(null);
               setLocalSavedAt(null);
               setStorageError(null);
               setDraftNotice('Browser-local draft discarded.');

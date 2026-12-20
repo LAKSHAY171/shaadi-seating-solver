@@ -91,3 +91,61 @@ export function recommendPackage(actualGuestCount: number): PackageRecommendatio
       `(fixed capacity: ${pkg.package_capacity} seats; solver will process only the ${actualGuestCount} real guests).`,
   };
 }
+
+export const PACKAGE_STORAGE_KEY = 'shaadi_seating_package_v1';
+
+function getBrowserStorage(storage?: Storage): Storage | null {
+  if (storage) return storage;
+  if (typeof window !== 'undefined' && window.localStorage) {
+    return window.localStorage;
+  }
+  return null;
+}
+
+export function savePackageSelection(
+  pkg: PackageSelection | null,
+  storage?: Storage,
+): boolean {
+  const target = getBrowserStorage(storage);
+  if (!target) return false;
+  try {
+    if (pkg === null) {
+      target.removeItem(PACKAGE_STORAGE_KEY);
+    } else {
+      target.setItem(PACKAGE_STORAGE_KEY, JSON.stringify({ version: 1, packageSelection: pkg }));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadPackageSelection(storage?: Storage): PackageSelection | null {
+  const target = getBrowserStorage(storage);
+  if (!target) return null;
+  try {
+    const raw = target.getItem(PACKAGE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || parsed.version !== 1) return null;
+    const pkg = parsed.packageSelection as Record<string, unknown> | undefined;
+    if (!pkg || typeof pkg !== 'object' || pkg.supported !== true) return null;
+
+    const count = pkg.actual_guest_count;
+    if (typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 400) {
+      return null;
+    }
+    const expected = recommendPackage(count);
+    if (!expected.supported) return null;
+    if (
+      pkg.package_id !== expected.package_id ||
+      pkg.package_capacity !== expected.package_capacity ||
+      pkg.unused_package_capacity !== expected.unused_package_capacity
+    ) {
+      return null;
+    }
+    return expected;
+  } catch {
+    return null;
+  }
+}
