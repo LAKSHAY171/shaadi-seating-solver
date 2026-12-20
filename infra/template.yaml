@@ -1,11 +1,11 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Shaadi Seating Solver - AWS Lambda Container + HTTP API (Provisional MVP)
+Description: Shaadi Seating Solver - deployed AWS Lambda Container + HTTP API
 
 Parameters:
   CorsAllowOrigin:
     Type: String
-    Default: https://main.example.amplifyapp.com
+    Default: https://main.d3immsh481egrm.amplifyapp.com
     Description: Production Amplify frontend origin allowed by API Gateway and FastAPI CORS.
   SolverWorkers:
     Type: Number
