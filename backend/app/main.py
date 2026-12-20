@@ -20,26 +20,44 @@ from backend.solver.validator import validate_and_score_assignment
 
 _REF_FIXTURE = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "reference_10_guest.json"
 
-_DEFAULT_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
-_EXTRA_ORIGINS = [
-    o.strip()
-    for o in os.environ.get("SHAADI_CORS_ORIGINS", "").split(",")
-    if o.strip()
-]
-_ALLOWED_ORIGINS = list(dict.fromkeys([*_DEFAULT_ORIGINS, *_EXTRA_ORIGINS]))
+_LOCAL_DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+
+def _is_production_runtime() -> bool:
+    """Return True when running in AWS Lambda or explicitly configured for production."""
+    return bool(os.environ.get("AWS_LAMBDA_FUNCTION_NAME")) or (
+        os.environ.get("SHAADI_ENV", "").strip().lower() == "production"
+    )
+
+
+def get_allowed_origins() -> list[str]:
+    """Build CORS allow-origins, omitting localhost defaults in production."""
+    extra_origins = [
+        o.strip()
+        for o in os.environ.get("SHAADI_CORS_ORIGINS", "").split(",")
+        if o.strip()
+    ]
+    if _is_production_runtime():
+        return list(dict.fromkeys(extra_origins))
+    return list(dict.fromkeys([*_LOCAL_DEV_ORIGINS, *extra_origins]))
+
+
+def build_cors_kwargs() -> dict[str, Any]:
+    """Return CORS middleware options aligned with API Gateway HTTP API."""
+    return {
+        "allow_origins": get_allowed_origins(),
+        "allow_credentials": False,
+        "allow_methods": ["GET", "POST", "OPTIONS"],
+        "allow_headers": ["Content-Type", "Authorization"],
+    }
+
 
 DEFAULT_MAX_BODY_BYTES = 1_048_576  # 1 MiB
 DEFAULT_SERVER_SOLVE_CAP_SECONDS = 15.0
 
 app = FastAPI(title="Shaadi Seating Solver API", version="1.0.0")
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_ALLOWED_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app.add_middleware(CORSMiddleware, **build_cors_kwargs())
 
 
 @app.middleware("http")

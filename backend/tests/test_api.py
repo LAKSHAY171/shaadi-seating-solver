@@ -312,3 +312,50 @@ def test_400_guest_csv_25_table_end_to_end_solve_and_validate():
     assert v["hard_violations"] == 0
     assert v["assigned_guests"] == 400
     assert v["tables_used"] == 25
+
+
+def test_cors_origins_local_vs_production(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.middleware.cors import CORSMiddleware
+    from backend.app.main import build_cors_kwargs, get_allowed_origins
+
+    monkeypatch.delenv("AWS_LAMBDA_FUNCTION_NAME", raising=False)
+    monkeypatch.delenv("SHAADI_ENV", raising=False)
+    monkeypatch.setenv("SHAADI_CORS_ORIGINS", "https://main.d3immsh481egrm.amplifyapp.com")
+
+    local_origins = get_allowed_origins()
+    assert "http://localhost:5173" in local_origins
+    assert "http://127.0.0.1:5173" in local_origins
+    assert "https://main.d3immsh481egrm.amplifyapp.com" in local_origins
+
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "shaadi-seating-solver-solver")
+    prod_origins = get_allowed_origins()
+    assert prod_origins == ["https://main.d3immsh481egrm.amplifyapp.com"]
+
+    cors_kwargs = build_cors_kwargs()
+    assert cors_kwargs["allow_credentials"] is False
+    assert cors_kwargs["allow_methods"] == ["GET", "POST", "OPTIONS"]
+    assert cors_kwargs["allow_headers"] == ["Content-Type", "Authorization"]
+
+    test_app = FastAPI()
+    test_app.add_middleware(CORSMiddleware, **cors_kwargs)
+
+    @test_app.get("/api/health")
+    def _h():
+        return {"status": "ok"}
+
+    prod_client = TestClient(test_app)
+    r_local = prod_client.options(
+        "/api/health",
+        headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET"},
+    )
+    assert "access-control-allow-origin" not in r_local.headers
+
+    r_amp = prod_client.options(
+        "/api/health",
+        headers={
+            "Origin": "https://main.d3immsh481egrm.amplifyapp.com",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert r_amp.headers.get("access-control-allow-origin") == "https://main.d3immsh481egrm.amplifyapp.com"
