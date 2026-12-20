@@ -14,6 +14,7 @@ import {
   shouldConfirmStudioDemoSwitch,
 } from './storage.ts';
 import type { ShaadiSeatingInput, ShaadiSeatingOutput } from '../types/seating.ts';
+import { fetchWithRateLimitRetry } from '../api/client.ts';
 
 function makeSampleInput(): ShaadiSeatingInput {
   return {
@@ -618,4 +619,44 @@ test('getMatchingTableIds filters by family, side, attributes, conflicts, and qu
     side: 'groom',
   });
   assert.deepEqual([...famMatches], ['T2']);
+});
+
+test('fetchWithRateLimitRetry retries transient 429s and throws graceful message when exhausted', async () => {
+  const delays: number[] = [];
+  let calls = 0;
+  const transientFetch = (async () => {
+    calls += 1;
+    if (calls < 2) {
+      return new Response(JSON.stringify({ detail: 'Too Many Requests' }), {
+        status: 429,
+        headers: { 'Retry-After': '1' },
+      });
+    }
+    return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
+  }) as unknown as typeof fetch;
+
+  const res = await fetchWithRateLimitRetry('http://example.test/api/solve', undefined, {
+    fetchImpl: transientFetch,
+    maxRetries: 2,
+    baseDelayMs: 100,
+    sleepImpl: async (ms) => {
+      delays.push(ms);
+    },
+  });
+  assert.equal(res.status, 200);
+  assert.equal(calls, 2);
+  assert.deepEqual(delays, [1000]);
+
+  const exhaustedFetch = (async () =>
+    new Response('Too Many Requests', { status: 429 })) as unknown as typeof fetch;
+  await assert.rejects(
+    () =>
+      fetchWithRateLimitRetry('http://example.test/api/solve', undefined, {
+        fetchImpl: exhaustedFetch,
+        maxRetries: 1,
+        baseDelayMs: 50,
+        sleepImpl: async () => {},
+      }),
+    /HTTP 429/,
+  );
 });
